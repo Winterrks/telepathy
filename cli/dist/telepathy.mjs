@@ -3229,6 +3229,65 @@ function codexLastResponse(codexHome, threadId) {
   }
   return void 0;
 }
+function codexRunningTurn(codexHome, threadId) {
+  try {
+    const file2 = findRollout(codexHome, threadId);
+    if (!file2) return void 0;
+    for (const bytes of TAIL_STEPS) {
+      const { text, whole } = readTail(file2, bytes);
+      const lines = text.split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"event_msg"')) continue;
+        let entry;
+        try {
+          entry = JSON.parse(lines[i]);
+        } catch {
+          continue;
+        }
+        if (entry.type !== "event_msg" || !TURN_EVENTS[entry.payload?.type ?? ""]) continue;
+        const turn = entry.payload?.turn_id;
+        return entry.payload?.type === "task_started" && typeof turn === "string" ? turn : void 0;
+      }
+      if (whole) return void 0;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function rolloutWatch(codexHome, threadId) {
+  let file2 = findRollout(codexHome, threadId);
+  if (!file2) return void 0;
+  const sizeOf = (f) => {
+    try {
+      return fs15.statSync(f).size;
+    } catch {
+      return 0;
+    }
+  };
+  let offset = sizeOf(file2);
+  let seen = "";
+  return (marker) => {
+    if (seen.includes(marker)) return true;
+    const current = findRollout(codexHome, threadId);
+    if (current && current !== file2) {
+      file2 = current;
+      offset = 0;
+    }
+    const size = sizeOf(file2);
+    if (size > offset) {
+      const fd = fs15.openSync(file2, "r");
+      try {
+        const chunk = Buffer.alloc(size - offset);
+        fs15.readSync(fd, chunk, 0, chunk.length, offset);
+        offset = size;
+        seen = seen.slice(-200) + chunk.toString("utf8");
+      } finally {
+        fs15.closeSync(fd);
+      }
+    }
+    return seen.includes(marker);
+  };
+}
 var TAIL_STEPS, TURN_EVENTS;
 var init_codex_activity = __esm({
   "src/core/codex-activity.ts"() {
@@ -3465,6 +3524,7 @@ var init_messages = __esm({
 
 // src/core/codex-queue.ts
 import { execFile, spawn as spawn5 } from "node:child_process";
+import crypto3 from "node:crypto";
 import os9 from "node:os";
 import path20 from "node:path";
 import readline from "node:readline";
@@ -3583,6 +3643,127 @@ async function withdrawFromCodexQueue(selfId, threadId, codexHome) {
     }
   }
 }
+async function steerIntoCodex(threadId, turnId, text, codexHome, timeoutMs2 = 8e3) {
+  const blocked = sandboxCodexHomeBlock(codexHome);
+  if (blocked) throw new Error(blocked);
+  let lastError;
+  for (const bin of codexCandidateBins()) {
+    const binary = sandboxBinaryBlock(bin);
+    if (binary) throw new Error(binary);
+    try {
+      return await steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs2);
+    } catch (err) {
+      lastError = err;
+      if (err.code !== "ENOENT") break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+function clientFrame(text) {
+  const payload = Buffer.from(text, "utf8");
+  const mask = crypto3.randomBytes(4);
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([129, 128 | payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 129;
+    header[1] = 128 | 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 129;
+    header[1] = 128 | 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+function steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs2) {
+  return new Promise((resolve, reject) => {
+    const child = spawn5(bin, ["app-server", "proxy"], { env: codexEnv(codexHome), stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer2);
+      child.kill();
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer2 = setTimeout(() => finish(new Error("Codex's background server did not answer")), timeoutMs2);
+    child.on("error", (err) => finish(err));
+    child.on("exit", () => finish(new Error(stderr.trim().split("\n").at(-1) || "Codex's background server is not running")));
+    child.stderr.on("data", (d) => stderr += String(d));
+    const send = (msg) => child.stdin.write(clientFrame(JSON.stringify({ jsonrpc: "2.0", ...msg })));
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    const handle = (msg) => {
+      if (msg.id === 0) {
+        if (msg.error) return finish(new Error(msg.error.message ?? "initialize failed"));
+        send({ method: "initialized" });
+        send({
+          id: 1,
+          method: "turn/steer",
+          params: { threadId, expectedTurnId: turnId, input: [{ type: "text", text, text_elements: [] }] }
+        });
+      } else if (msg.id === 1) {
+        finish(msg.error ? new Error(msg.error.message ?? "turn/steer failed") : void 0);
+      }
+    };
+    child.stdout.on("data", (data) => {
+      buf = Buffer.concat([buf, data]);
+      if (!upgraded) {
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const status = buf.subarray(0, end).toString("latin1").split("\r\n")[0];
+        if (!/^HTTP\/1\.1 101/.test(status)) return finish(new Error(`Codex's background server refused the connection (${status})`));
+        buf = buf.subarray(end + 4);
+        upgraded = true;
+        send({
+          id: 0,
+          method: "initialize",
+          params: { clientInfo: { name: "telepathy", version: VERSION }, capabilities: { experimentalApi: true } }
+        });
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 127;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buf.length < offset + len) return;
+        const opcode = buf[0] & 15;
+        const payload = buf.subarray(offset, offset + len).toString("utf8");
+        buf = buf.subarray(offset + len);
+        if (opcode === 8) return finish(new Error("Codex's background server closed the connection"));
+        if (opcode !== 1) continue;
+        try {
+          handle(JSON.parse(payload));
+        } catch {
+        }
+      }
+    });
+    child.stdin.write(
+      `GET / HTTP/1.1\r
+Host: localhost\r
+Upgrade: websocket\r
+Connection: Upgrade\r
+Sec-WebSocket-Key: ${crypto3.randomBytes(16).toString("base64")}\r
+Sec-WebSocket-Version: 13\r
+\r
+`
+    );
+  });
+}
 var execFileAsync, codexEnv;
 var init_codex_queue = __esm({
   "src/core/codex-queue.ts"() {
@@ -3600,7 +3781,7 @@ var init_codex_queue = __esm({
 
 // src/core/wake.ts
 import { spawn as spawn6 } from "node:child_process";
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import fs18 from "node:fs";
 import path21 from "node:path";
 function wakeDebounceMs() {
@@ -3611,7 +3792,7 @@ function wakeDebounceMaxMs() {
 }
 function batchKey(target) {
   const material = JSON.stringify({ url: target.webhook?.url ?? "", command: target.command ?? [] });
-  return crypto3.createHash("sha256").update(material).digest("hex").slice(0, 32);
+  return crypto4.createHash("sha256").update(material).digest("hex").slice(0, 32);
 }
 function readDeliveryConfig() {
   const file2 = deliveryConfigPath();
@@ -4458,40 +4639,6 @@ function promptMarker(text) {
 function advertisesSteering(result) {
   const meta3 = result?._meta;
   return meta3?.steering?.supported === true;
-}
-function rolloutWatch(codexHome, threadId) {
-  let file2 = findRollout(codexHome, threadId);
-  if (!file2) return void 0;
-  const sizeOf = (f) => {
-    try {
-      return fs21.statSync(f).size;
-    } catch {
-      return 0;
-    }
-  };
-  let offset = sizeOf(file2);
-  let seen = "";
-  return (marker) => {
-    if (seen.includes(marker)) return true;
-    const current = findRollout(codexHome, threadId);
-    if (current && current !== file2) {
-      file2 = current;
-      offset = 0;
-    }
-    const size = sizeOf(file2);
-    if (size > offset) {
-      const fd = fs21.openSync(file2, "r");
-      try {
-        const chunk = Buffer.alloc(size - offset);
-        fs21.readSync(fd, chunk, 0, chunk.length, offset);
-        offset = size;
-        seen = seen.slice(-200) + chunk.toString("utf8");
-      } finally {
-        fs21.closeSync(fd);
-      }
-    }
-    return seen.includes(marker);
-  };
 }
 function copilotEventsHaveMarker(sessionId, marker) {
   const files = /* @__PURE__ */ new Set([copilotEventsFile(sessionId)]);
@@ -5846,16 +5993,16 @@ var init_listing = __esm({
 });
 
 // src/bridge/crypto.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 function newKeyPair() {
-  const { privateKey, publicKey } = crypto4.generateKeyPairSync("x25519");
+  const { privateKey, publicKey } = crypto5.generateKeyPairSync("x25519");
   const der = publicKey.export({ format: "der", type: "spki" });
   return { privateKey, publicKey: der.subarray(der.length - 32).toString("base64") };
 }
 function importPublic(raw) {
   const bytes = Buffer.from(raw, "base64");
   if (bytes.length !== 32) throw new Error("bad public key");
-  return crypto4.createPublicKey({ key: Buffer.concat([SPKI_X25519_PREFIX, bytes]), format: "der", type: "spki" });
+  return crypto5.createPublicKey({ key: Buffer.concat([SPKI_X25519_PREFIX, bytes]), format: "der", type: "spki" });
 }
 function shortCode(t) {
   const digest = sha256("telepathy-pair-code", ...transcriptParts(t));
@@ -5864,18 +6011,18 @@ function shortCode(t) {
   return `${digits.slice(0, 3)} ${digits.slice(3)}`;
 }
 function pairKey(own2, otherPublic, t) {
-  const shared = crypto4.diffieHellman({ privateKey: own2.privateKey, publicKey: importPublic(otherPublic) });
+  const shared = crypto5.diffieHellman({ privateKey: own2.privateKey, publicKey: importPublic(otherPublic) });
   const salt = sha256("telepathy-pair-salt", ...transcriptParts(t));
-  return Buffer.from(crypto4.hkdfSync("sha256", shared, salt, "telepathy-bridge-v1", 32)).toString("base64");
+  return Buffer.from(crypto5.hkdfSync("sha256", shared, salt, "telepathy-bridge-v1", 32)).toString("base64");
 }
 function macEqual(a, b) {
   const x = Buffer.from(a, "base64");
   const y = Buffer.from(b, "base64");
-  return x.length === y.length && crypto4.timingSafeEqual(x, y);
+  return x.length === y.length && crypto5.timingSafeEqual(x, y);
 }
 function seal(key, aad, value, t = Date.now()) {
-  const iv = crypto4.randomBytes(12);
-  const cipher = crypto4.createCipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
+  const iv = crypto5.randomBytes(12);
+  const cipher = crypto5.createCipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
   cipher.setAAD(Buffer.from(`${aad}\0${t}`));
   const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final(), cipher.getAuthTag()]);
   return { t, n: iv.toString("base64"), c: body.toString("base64") };
@@ -5885,7 +6032,7 @@ function open(key, aad, sealed) {
   const data = Buffer.from(String(sealed.c), "base64");
   if (iv.length !== 12 || data.length < 16) throw new Error("bad envelope");
   if (iv.toString("base64") !== sealed.n) throw new Error("bad envelope");
-  const decipher = crypto4.createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
+  const decipher = crypto5.createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
   decipher.setAAD(Buffer.from(`${aad}\0${sealed.t}`));
   decipher.setAuthTag(data.subarray(data.length - 16));
   const plain2 = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
@@ -5896,9 +6043,9 @@ var init_crypto = __esm({
   "src/bridge/crypto.ts"() {
     "use strict";
     SPKI_X25519_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
-    randomNonce = () => crypto4.randomBytes(16).toString("base64");
+    randomNonce = () => crypto5.randomBytes(16).toString("base64");
     sha256 = (...parts) => {
-      const hash2 = crypto4.createHash("sha256");
+      const hash2 = crypto5.createHash("sha256");
       for (const part of parts) hash2.update(part).update("\0");
       return hash2.digest();
     };
@@ -5911,12 +6058,12 @@ var init_crypto = __esm({
       t.initiatorNonce,
       t.responderNonce
     ];
-    confirmMac = (key, role) => crypto4.createHmac("sha256", Buffer.from(key, "base64")).update(`telepathy-pair-confirm:${role}`).digest("base64");
+    confirmMac = (key, role) => crypto5.createHmac("sha256", Buffer.from(key, "base64")).update(`telepathy-pair-confirm:${role}`).digest("base64");
   }
 });
 
 // src/bridge/state.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 import fs27 from "node:fs";
 import os14 from "node:os";
 import path31 from "node:path";
@@ -5931,7 +6078,7 @@ function localBridgePort() {
 function deviceIdentity() {
   const stored2 = readJson(deviceFile());
   if (stored2?.id && stored2.name) return stored2;
-  const identity = { id: crypto5.randomBytes(8).toString("hex"), name: defaultDeviceName() };
+  const identity = { id: crypto6.randomBytes(8).toString("hex"), name: defaultDeviceName() };
   writeSecret(deviceFile(), identity);
   return identity;
 }
@@ -6242,8 +6389,9 @@ var init_remote = __esm({
 });
 
 // src/core/deliver.ts
-import crypto6 from "node:crypto";
+import crypto7 from "node:crypto";
 import fs28 from "node:fs";
+import os15 from "node:os";
 import path32 from "node:path";
 function socketWaitMs() {
   return envDurationMs("TELEPATHY_SOCKET_WAIT_MS", 1500);
@@ -6251,7 +6399,7 @@ function socketWaitMs() {
 function checkRate(selfId, toId, body) {
   const now2 = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now2 - e.at < RATE_WINDOW_MS);
-  const hash2 = crypto6.createHash("sha256").update(body).digest("hex").slice(0, 16);
+  const hash2 = crypto7.createHash("sha256").update(body).digest("hex").slice(0, 16);
   const dup = log.find((e) => e.to === toId && e.hash === hash2 && now2 - e.at < DUPLICATE_WINDOW_MS);
   if (dup) {
     return `The same message was already sent to ${toId} ${Math.round((now2 - dup.at) / 1e3)}s ago. Don't resend; a reply will arrive as a new message.`;
@@ -6264,7 +6412,7 @@ function checkRate(selfId, toId, body) {
 function recordSent(selfId, toId, body) {
   const now2 = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now2 - e.at < RATE_WINDOW_MS);
-  log.push({ to: toId, hash: crypto6.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now2 });
+  log.push({ to: toId, hash: crypto7.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now2 });
   writeJsonAtomic(sentLogFile(selfId), log);
 }
 function bodyProblem(body) {
@@ -6376,6 +6524,17 @@ async function routeDelivery(recipient, message) {
 async function routeCodex(recipient, message) {
   const activity = peerStatus(recipient)?.status;
   const attempts = [];
+  if (activity === "busy") {
+    const steered = await steerCodexTurn(recipient, message);
+    attempts.push(steered.attempt);
+    if (steered.landed) {
+      archiveMessage(message);
+      return {
+        status: `Message delivered to ${peerRef(recipient)}. It's in the middle of a turn: the message went into that turn, and it reads it after its current step.`,
+        report: { confirmed: false, attempts }
+      };
+    }
+  }
   if (activity === "busy" && recipient.toolHookRan) {
     attempts.push({ id: "codex-mid-turn", result: "armed", when: "mid-turn" });
   } else {
@@ -6406,6 +6565,26 @@ async function routeCodex(recipient, message) {
   const when = activity === "busy" || activity === "waiting" ? "turn-end" : "idle";
   attempts.push({ id: "codex-queue", result: "armed", when });
   return { status: codexQueueStatus(recipient), report: { confirmed: false, attempts } };
+}
+function steerLandMs() {
+  return envDurationMs("TELEPATHY_CODEX_STEER_LAND_MS", 5e3);
+}
+async function steerCodexTurn(recipient, message) {
+  const home2 = recipient.codexHome || process.env.CODEX_HOME || path32.join(os15.homedir(), ".codex");
+  const thread = recipient.sessionId;
+  const turn = codexRunningTurn(home2, thread);
+  const landed = turn ? rolloutWatch(home2, thread) : void 0;
+  if (!turn || !landed) return { landed: false, attempt: { id: "codex-steer", result: "unsupported", when: "mid-turn", detail: "no running turn in its log" } };
+  try {
+    await steerIntoCodex(thread, turn, formatAsUserTurn(message), recipient.codexHome);
+  } catch (err) {
+    return { landed: false, attempt: { id: "codex-steer", result: "failed", when: "mid-turn", detail: err.message } };
+  }
+  const marker = messageMarker(message.id);
+  const until = Date.now() + steerLandMs();
+  while (!landed(marker) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+  if (landed(marker)) return { landed: true, attempt: { id: "codex-steer", result: "armed", when: "mid-turn" } };
+  return { landed: false, attempt: { id: "codex-steer", result: "failed", when: "mid-turn", detail: "accepted, but not in its log" } };
 }
 async function routeInbox(recipient, message) {
   const attempts = [];
@@ -6555,6 +6734,7 @@ var init_deliver = __esm({
     init_agents();
     init_spec();
     init_claude_socket();
+    init_codex_activity();
     init_codex_queue();
     init_remote();
     init_messages();
@@ -6849,7 +7029,7 @@ var init_policy = __esm({
 });
 
 // src/agent/task.ts
-import crypto7 from "node:crypto";
+import crypto8 from "node:crypto";
 import fs29 from "node:fs";
 import path34 from "node:path";
 function offerEvent(dir, event) {
@@ -6945,7 +7125,7 @@ var init_task = __esm({
     taskPickupMs = () => envDurationMs("TELEPATHY_TASK_PICKUP_MS", 3e4);
     lastSeq = -1;
     openSeq = 0;
-    leaseFile = (dir, taskId) => path34.join(openDir(dir), `remote-${crypto7.createHash("sha256").update(taskId).digest("hex").slice(0, 16)}.json`);
+    leaseFile = (dir, taskId) => path34.join(openDir(dir), `remote-${crypto8.createHash("sha256").update(taskId).digest("hex").slice(0, 16)}.json`);
     endLease = (dir, taskId) => fs29.rmSync(leaseFile(dir, taskId), { force: true });
     taskOpen = (dir) => markers(dir).some((m) => m.live);
   }
@@ -9490,7 +9670,7 @@ var require_multicast_dns = __commonJS({
     var dgram = __require("dgram");
     var thunky = require_thunky();
     var events = __require("events");
-    var os19 = __require("os");
+    var os20 = __require("os");
     var noop = function() {
     };
     module.exports = function(opts) {
@@ -9620,14 +9800,14 @@ var require_multicast_dns = __commonJS({
       return that;
     };
     function defaultInterface() {
-      var networks = os19.networkInterfaces();
+      var networks = os20.networkInterfaces();
       var names2 = Object.keys(networks);
       for (var i = 0; i < names2.length; i++) {
         var net2 = networks[names2[i]];
         for (var j = 0; j < net2.length; j++) {
           var iface = net2[j];
           if (isIPv4(iface.family) && !iface.internal) {
-            if (os19.platform() === "darwin" && names2[i] === "en0") return iface.address;
+            if (os20.platform() === "darwin" && names2[i] === "en0") return iface.address;
             return "0.0.0.0";
           }
         }
@@ -9635,7 +9815,7 @@ var require_multicast_dns = __commonJS({
       return "127.0.0.1";
     }
     function allInterfaces() {
-      var networks = os19.networkInterfaces();
+      var networks = os20.networkInterfaces();
       var names2 = Object.keys(networks);
       var res = [];
       for (var i = 0; i < names2.length; i++) {
@@ -9928,7 +10108,7 @@ var init_config = __esm({
 
 // src/grokbot/host.ts
 import fs37 from "node:fs";
-import os16 from "node:os";
+import os17 from "node:os";
 import path40 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 async function postContext(config2, context) {
@@ -10000,7 +10180,7 @@ function cliCommand() {
   return grokbotArgv().map((arg, i) => i === grokbotArgv().length - 1 && arg === "grokbot" ? arg : `"${arg}"`).join(" ");
 }
 function contextFor(config2, messages, cli = cliCommand()) {
-  const host = os16.hostname().replace(/\.local$/, "");
+  const host = os17.hostname().replace(/\.local$/, "");
   const send = `${cli} send ${config2.slug}`;
   const note = noteTag(
     "wake",
@@ -10157,7 +10337,7 @@ __export(cli_exports, {
 });
 import { spawn as spawn13 } from "node:child_process";
 import fs38 from "node:fs";
-import os17 from "node:os";
+import os18 from "node:os";
 import path41 from "node:path";
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -10209,7 +10389,7 @@ async function startHost(slug) {
   fs38.mkdirSync(path41.dirname(logFile2), { recursive: true, mode: 448 });
   const out = fs38.openSync(logFile2, "a", 384);
   const [cmd, ...args] = grokbotArgv();
-  const home2 = os17.homedir();
+  const home2 = os18.homedir();
   const child = spawn13(cmd, [...args, "host", slug], {
     cwd: fs38.existsSync(home2) ? home2 : stateDir(),
     detached: true,
@@ -10315,7 +10495,7 @@ async function grokbotCommand(argv) {
     const slug = needName(rest[0], "telepathy grokbot test <name>");
     const config2 = readConfig(slug);
     if (!config2) throw new Error(`grok:${slug} is not connected.`);
-    const host = os17.hostname().replace(/\.local$/, "");
+    const host = os18.hostname().replace(/\.local$/, "");
     const context = noteTag(
       "wake",
       `telepathy test from ${host}: this webhook reaches you. No reply is needed. Messages to grok:${slug} will arrive like this, and you answer them by running on ${host}: ${cliCommand()} send ${slug} <address> "<reply>".`
@@ -10734,7 +10914,7 @@ __export(host_exports, {
   explainStartError: () => explainStartError,
   runAgent: () => runAgent
 });
-import crypto8 from "node:crypto";
+import crypto9 from "node:crypto";
 import fs39 from "node:fs";
 import path42 from "node:path";
 function parentPresent(spec) {
@@ -10942,7 +11122,7 @@ ${rawFinal}`;
 `;
     }
     const prefixes = suggestPrefixes(info2);
-    const id = `p-${Date.now().toString(36)}-${crypto8.randomBytes(2).toString("hex")}`;
+    const id = `p-${Date.now().toString(36)}-${crypto9.randomBytes(2).toString("hex")}`;
     ensureDir(permissionsDir(dir));
     writeJsonAtomic(permissionRequestFile(dir, id), {
       id,
@@ -40520,7 +40700,7 @@ var init_inbox_wait = __esm({
 
 // src/core/copilot-resume.ts
 import fs42 from "node:fs";
-import os18 from "node:os";
+import os19 from "node:os";
 import path45 from "node:path";
 function shellTokens(command) {
   const out = [];
@@ -40765,7 +40945,7 @@ function detectResumedCopilotSession(input2) {
   return { state: "pending" };
 }
 function copilotHome() {
-  return configuredEnv("COPILOT_HOME") || path45.join(os18.homedir(), ".copilot");
+  return configuredEnv("COPILOT_HOME") || path45.join(os19.homedir(), ".copilot");
 }
 function processStartMs(pid) {
   const start2 = procStart(pid);
@@ -42861,7 +43041,7 @@ import { spawn as spawn11 } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs34 from "node:fs";
 import http from "node:http";
-import os15 from "node:os";
+import os16 from "node:os";
 import path37 from "node:path";
 
 // src/bridge/mdns.ts
@@ -43110,7 +43290,7 @@ function senderParty(from) {
 var isPrivateV4 = (ip) => /^10\./.test(ip) || /^192\.168\./.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^169\.254\./.test(ip);
 function listenAddresses(settings) {
   const out = /* @__PURE__ */ new Set(["127.0.0.1"]);
-  for (const addrs of Object.values(os15.networkInterfaces())) {
+  for (const addrs of Object.values(os16.networkInterfaces())) {
     for (const a of addrs ?? []) {
       if (a.family !== "IPv4" || a.internal) continue;
       if (isTailscaleIp(a.address)) {

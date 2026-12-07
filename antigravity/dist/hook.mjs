@@ -1064,7 +1064,7 @@ var init_gatekeeper = __esm({
 
 // src/core/codex-hooks.ts
 import { spawn as spawn4 } from "node:child_process";
-import os8 from "node:os";
+import os9 from "node:os";
 function codexBlocked() {
   const blocked = sandboxSpawnBlock("codex");
   if (blocked) return blocked;
@@ -1079,7 +1079,7 @@ async function withAppServer(fn) {
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
   if (held) throw new Error(heldNote("codex", held));
-  const child = spawn4("codex", ["app-server"], { cwd: os8.homedir(), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn4("codex", ["app-server"], { cwd: os9.homedir(), stdio: ["pipe", "pipe", "ignore"] });
   child.stdin.on("error", () => {
   });
   const rpc = new LineRpc(
@@ -1109,7 +1109,7 @@ async function withAppServer(fn) {
   }
 }
 async function listHooks(rpc) {
-  const result = await rpc.request("hooks/list", { cwds: [os8.homedir()] });
+  const result = await rpc.request("hooks/list", { cwds: [os9.homedir()] });
   const seen = /* @__PURE__ */ new Map();
   for (const entry of result?.data ?? []) {
     for (const raw of entry.hooks ?? []) {
@@ -1337,7 +1337,7 @@ var init_version_check = __esm({
 // src/update-all.ts
 import { spawn as spawn5 } from "node:child_process";
 import fs20 from "node:fs";
-import os9 from "node:os";
+import os10 from "node:os";
 import path23 from "node:path";
 function stepsFor(install) {
   const marketplace = install.marketplace ?? "telepathy";
@@ -1365,7 +1365,7 @@ function stepsFor(install) {
       return "cache";
   }
 }
-async function runHarnessCommand({ cmd, args }, cwd = os9.homedir()) {
+async function runHarnessCommand({ cmd, args }, cwd = os10.homedir()) {
   const blocked = sandboxSpawnBlock(cmd);
   if (blocked) return { ok: false, output: blocked };
   if (cmd === "codex" && inTestSandbox()) {
@@ -1398,7 +1398,7 @@ async function runHarnessCommand({ cmd, args }, cwd = os9.homedir()) {
   });
 }
 async function refreshPackageCache(install) {
-  const packages = path23.join(process.env.XDG_CACHE_HOME || path23.join(os9.homedir(), ".cache"), install.agent, "packages");
+  const packages = path23.join(process.env.XDG_CACHE_HOME || path23.join(os10.homedir(), ".cache"), install.agent, "packages");
   const relative = path23.relative(packages, install.dir).split(path23.sep);
   const entry = path23.join(packages, ...install.agent === "kilo" ? relative.slice(0, 2) : relative.slice(0, 1));
   const aside = path23.join(path23.dirname(packages), `.telepathy-update-${Date.now()}`);
@@ -1414,7 +1414,7 @@ async function refreshPackageCache(install) {
   return { ok: false, output: `it didn't reinstall telepathy, so the old copy was kept. ${result.output}` };
 }
 async function refreshOpencodeNpm(install) {
-  const opencodeCache = path23.join(process.env.XDG_CACHE_HOME || path23.join(os9.homedir(), ".cache"), "opencode");
+  const opencodeCache = path23.join(process.env.XDG_CACHE_HOME || path23.join(os10.homedir(), ".cache"), "opencode");
   const npm = path23.join(opencodeCache, "npm");
   const entry = path23.join(npm, path23.relative(npm, install.dir).split(path23.sep)[0] ?? "");
   const aside = path23.join(opencodeCache, `.telepathy-update-${Date.now()}`);
@@ -1918,9 +1918,69 @@ function codexLastResponse(codexHome, threadId) {
   }
   return void 0;
 }
+function codexRunningTurn(codexHome, threadId) {
+  try {
+    const file = findRollout(codexHome, threadId);
+    if (!file) return void 0;
+    for (const bytes of TAIL_STEPS) {
+      const { text, whole } = readTail(file, bytes);
+      const lines = text.split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"event_msg"')) continue;
+        let entry;
+        try {
+          entry = JSON.parse(lines[i]);
+        } catch {
+          continue;
+        }
+        if (entry.type !== "event_msg" || !TURN_EVENTS[entry.payload?.type ?? ""]) continue;
+        const turn = entry.payload?.turn_id;
+        return entry.payload?.type === "task_started" && typeof turn === "string" ? turn : void 0;
+      }
+      if (whole) return void 0;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function rolloutWatch(codexHome, threadId) {
+  let file = findRollout(codexHome, threadId);
+  if (!file) return void 0;
+  const sizeOf = (f) => {
+    try {
+      return fs3.statSync(f).size;
+    } catch {
+      return 0;
+    }
+  };
+  let offset = sizeOf(file);
+  let seen = "";
+  return (marker) => {
+    if (seen.includes(marker)) return true;
+    const current = findRollout(codexHome, threadId);
+    if (current && current !== file) {
+      file = current;
+      offset = 0;
+    }
+    const size = sizeOf(file);
+    if (size > offset) {
+      const fd = fs3.openSync(file, "r");
+      try {
+        const chunk = Buffer.alloc(size - offset);
+        fs3.readSync(fd, chunk, 0, chunk.length, offset);
+        offset = size;
+        seen = seen.slice(-200) + chunk.toString("utf8");
+      } finally {
+        fs3.closeSync(fd);
+      }
+    }
+    return seen.includes(marker);
+  };
+}
 
 // src/core/codex-queue.ts
 import { execFile, spawn } from "node:child_process";
+import crypto2 from "node:crypto";
 import os5 from "node:os";
 import path10 from "node:path";
 import readline from "node:readline";
@@ -3042,13 +3102,134 @@ async function withdrawFromCodexQueue(selfId, threadId, codexHome) {
     }
   }
 }
+async function steerIntoCodex(threadId, turnId, text, codexHome, timeoutMs2 = 8e3) {
+  const blocked = sandboxCodexHomeBlock(codexHome);
+  if (blocked) throw new Error(blocked);
+  let lastError;
+  for (const bin of codexCandidateBins()) {
+    const binary = sandboxBinaryBlock(bin);
+    if (binary) throw new Error(binary);
+    try {
+      return await steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs2);
+    } catch (err) {
+      lastError = err;
+      if (err.code !== "ENOENT") break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+function clientFrame(text) {
+  const payload = Buffer.from(text, "utf8");
+  const mask = crypto2.randomBytes(4);
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([129, 128 | payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 129;
+    header[1] = 128 | 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 129;
+    header[1] = 128 | 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+function steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs2) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ["app-server", "proxy"], { env: codexEnv(codexHome), stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer2);
+      child.kill();
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer2 = setTimeout(() => finish(new Error("Codex's background server did not answer")), timeoutMs2);
+    child.on("error", (err) => finish(err));
+    child.on("exit", () => finish(new Error(stderr.trim().split("\n").at(-1) || "Codex's background server is not running")));
+    child.stderr.on("data", (d) => stderr += String(d));
+    const send = (msg) => child.stdin.write(clientFrame(JSON.stringify({ jsonrpc: "2.0", ...msg })));
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    const handle = (msg) => {
+      if (msg.id === 0) {
+        if (msg.error) return finish(new Error(msg.error.message ?? "initialize failed"));
+        send({ method: "initialized" });
+        send({
+          id: 1,
+          method: "turn/steer",
+          params: { threadId, expectedTurnId: turnId, input: [{ type: "text", text, text_elements: [] }] }
+        });
+      } else if (msg.id === 1) {
+        finish(msg.error ? new Error(msg.error.message ?? "turn/steer failed") : void 0);
+      }
+    };
+    child.stdout.on("data", (data) => {
+      buf = Buffer.concat([buf, data]);
+      if (!upgraded) {
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const status = buf.subarray(0, end).toString("latin1").split("\r\n")[0];
+        if (!/^HTTP\/1\.1 101/.test(status)) return finish(new Error(`Codex's background server refused the connection (${status})`));
+        buf = buf.subarray(end + 4);
+        upgraded = true;
+        send({
+          id: 0,
+          method: "initialize",
+          params: { clientInfo: { name: "telepathy", version: VERSION }, capabilities: { experimentalApi: true } }
+        });
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 127;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buf.length < offset + len) return;
+        const opcode = buf[0] & 15;
+        const payload = buf.subarray(offset, offset + len).toString("utf8");
+        buf = buf.subarray(offset + len);
+        if (opcode === 8) return finish(new Error("Codex's background server closed the connection"));
+        if (opcode !== 1) continue;
+        try {
+          handle(JSON.parse(payload));
+        } catch {
+        }
+      }
+    });
+    child.stdin.write(
+      `GET / HTTP/1.1\r
+Host: localhost\r
+Upgrade: websocket\r
+Connection: Upgrade\r
+Sec-WebSocket-Key: ${crypto2.randomBytes(16).toString("base64")}\r
+Sec-WebSocket-Version: 13\r
+\r
+`
+    );
+  });
+}
 
 // src/core/confirm.ts
 init_paths();
 
 // src/core/wake.ts
 import { spawn as spawn2 } from "node:child_process";
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import fs10 from "node:fs";
 import path11 from "node:path";
 init_paths();
@@ -3068,7 +3249,7 @@ var wakeDir = () => path11.join(stateDir(), "wake");
 var batchPath = (key) => path11.join(wakeDir(), `${key}.json`);
 function batchKey(target) {
   const material = JSON.stringify({ url: target.webhook?.url ?? "", command: target.command ?? [] });
-  return crypto2.createHash("sha256").update(material).digest("hex").slice(0, 32);
+  return crypto3.createHash("sha256").update(material).digest("hex").slice(0, 32);
 }
 function readDeliveryConfig() {
   const file = deliveryConfigPath();
@@ -3949,8 +4130,9 @@ function statusText(info, now = Date.now()) {
 
 // src/core/deliver.ts
 init_agents();
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import fs14 from "node:fs";
+import os7 from "node:os";
 import path16 from "node:path";
 
 // src/agent/spec.ts
@@ -4003,7 +4185,7 @@ var sentLogFile = (selfId) => path16.join(peerDir(selfId), "sent-log.json");
 function checkRate(selfId, toId, body) {
   const now = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now - e.at < RATE_WINDOW_MS);
-  const hash = crypto3.createHash("sha256").update(body).digest("hex").slice(0, 16);
+  const hash = crypto4.createHash("sha256").update(body).digest("hex").slice(0, 16);
   const dup = log.find((e) => e.to === toId && e.hash === hash && now - e.at < DUPLICATE_WINDOW_MS);
   if (dup) {
     return `The same message was already sent to ${toId} ${Math.round((now - dup.at) / 1e3)}s ago. Don't resend; a reply will arrive as a new message.`;
@@ -4016,7 +4198,7 @@ function checkRate(selfId, toId, body) {
 function recordSent(selfId, toId, body) {
   const now = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now - e.at < RATE_WINDOW_MS);
-  log.push({ to: toId, hash: crypto3.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now });
+  log.push({ to: toId, hash: crypto4.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now });
   writeJsonAtomic(sentLogFile(selfId), log);
 }
 var stillPending = (peerId2, messageId) => fs14.existsSync(path16.join(inboxDir(peerId2), `${messageId}.json`));
@@ -4129,6 +4311,17 @@ async function routeDelivery(recipient, message) {
 async function routeCodex(recipient, message) {
   const activity = peerStatus(recipient)?.status;
   const attempts = [];
+  if (activity === "busy") {
+    const steered = await steerCodexTurn(recipient, message);
+    attempts.push(steered.attempt);
+    if (steered.landed) {
+      archiveMessage(message);
+      return {
+        status: `Message delivered to ${peerRef(recipient)}. It's in the middle of a turn: the message went into that turn, and it reads it after its current step.`,
+        report: { confirmed: false, attempts }
+      };
+    }
+  }
   if (activity === "busy" && recipient.toolHookRan) {
     attempts.push({ id: "codex-mid-turn", result: "armed", when: "mid-turn" });
   } else {
@@ -4159,6 +4352,26 @@ async function routeCodex(recipient, message) {
   const when = activity === "busy" || activity === "waiting" ? "turn-end" : "idle";
   attempts.push({ id: "codex-queue", result: "armed", when });
   return { status: codexQueueStatus(recipient), report: { confirmed: false, attempts } };
+}
+function steerLandMs() {
+  return envDurationMs("TELEPATHY_CODEX_STEER_LAND_MS", 5e3);
+}
+async function steerCodexTurn(recipient, message) {
+  const home2 = recipient.codexHome || process.env.CODEX_HOME || path16.join(os7.homedir(), ".codex");
+  const thread = recipient.sessionId;
+  const turn = codexRunningTurn(home2, thread);
+  const landed = turn ? rolloutWatch(home2, thread) : void 0;
+  if (!turn || !landed) return { landed: false, attempt: { id: "codex-steer", result: "unsupported", when: "mid-turn", detail: "no running turn in its log" } };
+  try {
+    await steerIntoCodex(thread, turn, formatAsUserTurn(message), recipient.codexHome);
+  } catch (err) {
+    return { landed: false, attempt: { id: "codex-steer", result: "failed", when: "mid-turn", detail: err.message } };
+  }
+  const marker = messageMarker(message.id);
+  const until = Date.now() + steerLandMs();
+  while (!landed(marker) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+  if (landed(marker)) return { landed: true, attempt: { id: "codex-steer", result: "armed", when: "mid-turn" } };
+  return { landed: false, attempt: { id: "codex-steer", result: "failed", when: "mid-turn", detail: "accepted, but not in its log" } };
 }
 async function routeInbox(recipient, message) {
   const attempts = [];
@@ -4308,11 +4521,11 @@ init_paths();
 init_version();
 
 // src/bridge/crypto.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 var SPKI_X25519_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 function seal(key, aad, value, t = Date.now()) {
-  const iv = crypto4.randomBytes(12);
-  const cipher = crypto4.createCipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
+  const iv = crypto5.randomBytes(12);
+  const cipher = crypto5.createCipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
   cipher.setAAD(Buffer.from(`${aad}\0${t}`));
   const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final(), cipher.getAuthTag()]);
   return { t, n: iv.toString("base64"), c: body.toString("base64") };
@@ -4322,7 +4535,7 @@ function open(key, aad, sealed) {
   const data = Buffer.from(String(sealed.c), "base64");
   if (iv.length !== 12 || data.length < 16) throw new Error("bad envelope");
   if (iv.toString("base64") !== sealed.n) throw new Error("bad envelope");
-  const decipher = crypto4.createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
+  const decipher = crypto5.createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), iv);
   decipher.setAAD(Buffer.from(`${aad}\0${sealed.t}`));
   decipher.setAuthTag(data.subarray(data.length - 16));
   const plain = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
@@ -4331,9 +4544,9 @@ function open(key, aad, sealed) {
 
 // src/bridge/state.ts
 init_paths();
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 import fs15 from "node:fs";
-import os7 from "node:os";
+import os8 from "node:os";
 import path17 from "node:path";
 var bridgeDir = () => path17.join(stateDir(), "bridge");
 var deviceFile = () => path17.join(bridgeDir(), "device.json");
@@ -4353,12 +4566,12 @@ var onlineWindowMs = () => envDurationMs("TELEPATHY_BRIDGE_ONLINE_MS", 15e3);
 function deviceIdentity() {
   const stored = readJson(deviceFile());
   if (stored?.id && stored.name) return stored;
-  const identity = { id: crypto5.randomBytes(8).toString("hex"), name: defaultDeviceName() };
+  const identity = { id: crypto6.randomBytes(8).toString("hex"), name: defaultDeviceName() };
   writeSecret(deviceFile(), identity);
   return identity;
 }
 function defaultDeviceName() {
-  const host = os7.hostname().replace(/\.local$/i, "").split(".")[0];
+  const host = os8.hostname().replace(/\.local$/i, "").split(".")[0];
   return slugify(host) || "device";
 }
 function trustedDevices() {
@@ -4763,10 +4976,10 @@ init_agents();
 init_paths();
 init_proc();
 import fs23 from "node:fs";
-import os10 from "node:os";
+import os11 from "node:os";
 import path26 from "node:path";
 var taskHarnesses = () => harnesses().filter((h) => h.acp && h.agent !== "claude").map((h) => h.agent);
-var claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path26.join(os10.homedir(), ".claude");
+var claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path26.join(os11.homedir(), ".claude");
 function claudeHasAgent(name, cwd) {
   const files2 = [path26.join(claudeDir(), "agents", `${name}.md`), ...cwd ? [path26.join(cwd, ".claude", "agents", `${name}.md`)] : []];
   if (files2.some((file) => fs23.existsSync(file))) return true;
@@ -4839,7 +5052,7 @@ function findRemoteChild(self, name) {
 }
 
 // src/core/antigravity.ts
-import os11 from "node:os";
+import os12 from "node:os";
 import path28 from "node:path";
 function antigravitySurface(transcriptPath) {
   if (!transcriptPath) return void 0;
@@ -4850,8 +5063,8 @@ function antigravitySurface(transcriptPath) {
   return void 0;
 }
 function expandHomePath(file) {
-  if (file === "~") return os11.homedir();
-  if (file.startsWith("~/") || file.startsWith("~\\")) return path28.join(os11.homedir(), file.slice(2));
+  if (file === "~") return os12.homedir();
+  if (file.startsWith("~/") || file.startsWith("~\\")) return path28.join(os12.homedir(), file.slice(2));
   return file;
 }
 

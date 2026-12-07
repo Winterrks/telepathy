@@ -116,3 +116,74 @@ export function codexLastResponse(codexHome: string, threadId: string): number |
   }
   return undefined;
 }
+
+/**
+ * The id of the turn a Codex thread is in the middle of: the last turn event in its rollout is `task_started`,
+ * and it names its `turn_id`. Undefined when the thread is not mid-turn, or the log does not say.
+ */
+export function codexRunningTurn(codexHome: string, threadId: string): string | undefined {
+  try {
+    const file = findRollout(codexHome, threadId);
+    if (!file) return undefined;
+    for (const bytes of TAIL_STEPS) {
+      const { text, whole } = readTail(file, bytes);
+      const lines = text.split('\n');
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"event_msg"')) continue;
+        let entry: { type?: string; payload?: { type?: string; turn_id?: unknown } };
+        try {
+          entry = JSON.parse(lines[i]);
+        } catch {
+          continue;
+        }
+        if (entry.type !== 'event_msg' || !TURN_EVENTS[entry.payload?.type ?? '']) continue;
+        const turn = entry.payload?.turn_id;
+        return entry.payload?.type === 'task_started' && typeof turn === 'string' ? turn : undefined;
+      }
+      if (whole) return undefined;
+    }
+  } catch {
+    // unreadable file
+  }
+  return undefined;
+}
+
+/**
+ * Watches what a Codex thread's rollout gains from now on, so a marker can be looked for without reading a log that
+ * can run to hundreds of megabytes. A new segment of the thread is read from its start.
+ */
+export function rolloutWatch(codexHome: string, threadId: string): ((marker: string) => boolean) | undefined {
+  let file = findRollout(codexHome, threadId);
+  if (!file) return undefined;
+  const sizeOf = (f: string) => {
+    try {
+      return fs.statSync(f).size;
+    } catch {
+      return 0;
+    }
+  };
+  let offset = sizeOf(file);
+  let seen = '';
+  return (marker) => {
+    if (seen.includes(marker)) return true;
+    const current = findRollout(codexHome, threadId);
+    if (current && current !== file) {
+      file = current;
+      offset = 0;
+    }
+    const size = sizeOf(file as string);
+    if (size > offset) {
+      const fd = fs.openSync(file as string, 'r');
+      try {
+        const chunk = Buffer.alloc(size - offset);
+        fs.readSync(fd, chunk, 0, chunk.length, offset);
+        offset = size;
+        // Keep a little of the previous read, so a marker split across two reads is still found.
+        seen = seen.slice(-200) + chunk.toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    return seen.includes(marker);
+  };
+}

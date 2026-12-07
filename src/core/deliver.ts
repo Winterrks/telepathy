@@ -1,15 +1,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { agentSpec } from './agents.ts';
 import { stoppedChildNote } from '../agent/spec.ts';
 import { claudeSocketArmed, crossSessionInbound, flushClaudeSocket, readClaudeSocket, type SocketOutcome } from './claude-socket.ts';
-import { queueIntoCodex } from './codex-queue.ts';
+import { codexRunningTurn, rolloutWatch } from './codex-activity.ts';
+import { queueIntoCodex, steerIntoCodex } from './codex-queue.ts';
 import { remoteTarget, sendRemote } from '../bridge/remote.ts';
 import {
   archiveMessage,
   formatAsUserTurn,
   hostedParent,
+  messageMarker,
   MAX_MESSAGE_CHARS,
   type Message,
   newMessageId,
@@ -254,6 +257,20 @@ async function routeCodex(recipient: Peer, message: Message): Promise<Route> {
   const activity = peerStatus(recipient)?.status;
   const attempts: DeliveryAttempt[] = [];
 
+  // A turn running in Codex's shared background server takes the message at once (`turn/steer`): the model reads
+  // it after its current step. It counts only once the thread's log has it; otherwise the rungs below go on.
+  if (activity === 'busy') {
+    const steered = await steerCodexTurn(recipient, message);
+    attempts.push(steered.attempt);
+    if (steered.landed) {
+      archiveMessage(message);
+      return {
+        status: `Message delivered to ${peerRef(recipient)}. It's in the middle of a turn: the message went into that turn, and it reads it after its current step.`,
+        report: { confirmed: false, attempts },
+      };
+    }
+  }
+
   // Mid-turn is the PostToolUse hook appending to the tool result. It ranks above the queue, which only
   // runs the message after the turn ends. The hook withdraws the queue item when it claims the inbox.
   if (activity === 'busy' && recipient.toolHookRan) {
@@ -291,6 +308,29 @@ async function routeCodex(recipient: Peer, message: Message): Promise<Route> {
   const when: DeliveryWhen = activity === 'busy' || activity === 'waiting' ? 'turn-end' : 'idle';
   attempts.push({ id: 'codex-queue', result: 'armed', when });
   return { status: codexQueueStatus(recipient), report: { confirmed: false, attempts } };
+}
+
+/** How long a steered message may take to show in the thread's log before the other rungs take over. */
+function steerLandMs(): number {
+  return envDurationMs('TELEPATHY_CODEX_STEER_LAND_MS', 5000);
+}
+
+async function steerCodexTurn(recipient: Peer, message: Message): Promise<{ landed: boolean; attempt: DeliveryAttempt }> {
+  const home = recipient.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const thread = recipient.sessionId as string;
+  const turn = codexRunningTurn(home, thread);
+  const landed = turn ? rolloutWatch(home, thread) : undefined;
+  if (!turn || !landed) return { landed: false, attempt: { id: 'codex-steer', result: 'unsupported', when: 'mid-turn', detail: 'no running turn in its log' } };
+  try {
+    await steerIntoCodex(thread, turn, formatAsUserTurn(message), recipient.codexHome);
+  } catch (err) {
+    return { landed: false, attempt: { id: 'codex-steer', result: 'failed', when: 'mid-turn', detail: (err as Error).message } };
+  }
+  const marker = messageMarker(message.id);
+  const until = Date.now() + steerLandMs();
+  while (!landed(marker) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+  if (landed(marker)) return { landed: true, attempt: { id: 'codex-steer', result: 'armed', when: 'mid-turn' } };
+  return { landed: false, attempt: { id: 'codex-steer', result: 'failed', when: 'mid-turn', detail: 'accepted, but not in its log' } };
 }
 
 async function routeInbox(recipient: Peer, message: Message): Promise<Route> {

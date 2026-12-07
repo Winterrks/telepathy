@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -164,4 +165,143 @@ export async function withdrawFromCodexQueue(selfId: string, threadId: string, c
       if (results.get(msg.codexQueueId as string) === false) archivePending(selfId, msg.id);
     }
   }
+}
+
+/**
+ * Puts the text into a turn that is running in Codex's shared background server (the app-server daemon a
+ * terminal `codex` connects to), with `turn/steer`. The model reads it after its current step. Reached through
+ * `codex app-server proxy`, which connects stdio to the daemon's control socket; that socket speaks WebSocket.
+ * Throws why it could not: no daemon, a session run with `--no-daemon` ("thread not found"), the turn over.
+ */
+export async function steerIntoCodex(
+  threadId: string,
+  turnId: string,
+  text: string,
+  codexHome: string | undefined,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const blocked = sandboxCodexHomeBlock(codexHome);
+  if (blocked) throw new Error(blocked);
+  let lastError: unknown;
+  for (const bin of codexCandidateBins()) {
+    const binary = sandboxBinaryBlock(bin);
+    if (binary) throw new Error(binary);
+    try {
+      return await steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs);
+    } catch (err) {
+      lastError = err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+/** One masked WebSocket text frame, as a client sends it. */
+function clientFrame(text: string): Buffer {
+  const payload = Buffer.from(text, 'utf8');
+  const mask = crypto.randomBytes(4);
+  let header: Buffer;
+  if (payload.length < 126) {
+    header = Buffer.from([0x81, 0x80 | payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+
+function steerThroughProxy(
+  bin: string,
+  threadId: string,
+  turnId: string,
+  text: string,
+  codexHome: string | undefined,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ['app-server', 'proxy'], { env: codexEnv(codexHome), stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = '';
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => finish(new Error("Codex's background server did not answer")), timeoutMs);
+    child.on('error', (err) => finish(err));
+    child.on('exit', () => finish(new Error(stderr.trim().split('\n').at(-1) || "Codex's background server is not running")));
+    child.stderr.on('data', (d) => (stderr += String(d)));
+    const send = (msg: object) => child.stdin.write(clientFrame(JSON.stringify({ jsonrpc: '2.0', ...msg })));
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    const handle = (msg: { id?: number; result?: unknown; error?: { message?: string } }) => {
+      if (msg.id === 0) {
+        if (msg.error) return finish(new Error(msg.error.message ?? 'initialize failed'));
+        send({ method: 'initialized' });
+        send({
+          id: 1,
+          method: 'turn/steer',
+          params: { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] },
+        });
+      } else if (msg.id === 1) {
+        finish(msg.error ? new Error(msg.error.message ?? 'turn/steer failed') : undefined);
+      }
+    };
+    child.stdout.on('data', (data: Buffer) => {
+      buf = Buffer.concat([buf, data]);
+      if (!upgraded) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const status = buf.subarray(0, end).toString('latin1').split('\r\n')[0];
+        if (!/^HTTP\/1\.1 101/.test(status)) return finish(new Error(`Codex's background server refused the connection (${status})`));
+        buf = buf.subarray(end + 4);
+        upgraded = true;
+        send({
+          id: 0,
+          method: 'initialize',
+          params: { clientInfo: { name: 'telepathy', version: VERSION }, capabilities: { experimentalApi: true } },
+        });
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buf.length < offset + len) return;
+        const opcode = buf[0] & 0x0f;
+        const payload = buf.subarray(offset, offset + len).toString('utf8');
+        buf = buf.subarray(offset + len);
+        if (opcode === 0x8) return finish(new Error("Codex's background server closed the connection"));
+        if (opcode !== 0x1) continue;
+        try {
+          handle(JSON.parse(payload));
+        } catch {
+          // not a JSON-RPC message
+        }
+      }
+    });
+    child.stdin.write(
+      'GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+  });
 }

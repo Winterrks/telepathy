@@ -1,7 +1,7 @@
 # Codex
 
 telepathy installs in the Codex CLI as a plugin with four hooks. A message is queued into the running TUI with
-`codex queue`, and a busy Codex gets it after its next tool call.
+`codex queue`, and a busy Codex gets it in its running turn: it reads it after its current step.
 
 ## Install
 
@@ -32,7 +32,7 @@ across those updates and across `codex resume`).
 
 | Agent | How it receives a message | Tested live |
 |---|---|---|
-| **Codex CLI** | Wakes an idle session (`codex queue`); mid-turn, after its next tool call | ✅ |
+| **Codex CLI** | Wakes an idle session (`codex queue`); mid-turn, into the running turn, or after its next tool call | ✅ |
 
 What these mean is under [Supported agents](README.md#supported-agents).
 
@@ -58,7 +58,13 @@ thread was seen, and can be queued under the same 110s confirm rules as any othe
 `no thread yet` until SessionStart reports the id. Two windows in the same directory stay two rows until each one has
 a thread id.
 
-## A busy Codex gets messages after its next tool call
+## A busy Codex gets messages in its running turn
+
+A terminal `codex` runs its turns in Codex's shared background server (the app-server daemon). A message to it
+mid-turn goes into that turn through the same server (`codex app-server proxy`, then `turn/steer` on the turn its log
+says is running), and the model reads it after its current step. It counts once the message is in the thread's log,
+which is usually within a second or two. A session started with `codex --no-daemon`, a Codex without the daemon, or a
+message the log doesn't show within 5 seconds goes the ways below instead.
 
 The PostToolUse hook appends the message to the tool result. That is the mid-turn path. `codex queue` only runs the
 message after the turn ends, so it is the fallback when no further tool call happens. Whichever comes first wins: a

@@ -605,6 +605,45 @@ describe('telepathy plugin', () => {
       assert.equal(held.some((m) => m.body === 'two'), false);
     });
 
+    test("A busy Codex on the shared background server gets a message in its running turn; otherwise the queue as before", async () => {
+      const claudeAgent = spawnAgent();
+      const codexAgent = spawnAgent();
+      runHook(sb, 'claude', claudeAgent.pid, 'session-start', { session_id: 's', cwd: '/w/me' });
+      runHook(sb, 'codex', codexAgent.pid, 'session-start', { session_id: 'thread-st', cwd: '/w/steer' });
+      const day = path.join(sb.codexHome, 'sessions', '2026', '12', '07');
+      fs.mkdirSync(day, { recursive: true });
+      const rollout = path.join(day, 'rollout-2026-12-07T11-00-00-thread-st.jsonl');
+      fs.writeFileSync(rollout, JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-1' } }) + '\n');
+      const ref = `${named('codex', 'steer', 'thread-st')} [codex-thread-st]`;
+      const steers = () => codexCalls(sb).filter((c) => (c as { method?: string }).method === 'turn/steer') as unknown as { params: { threadId: string; expectedTurnId: string; input: { text: string }[] } }[];
+      const queued = () => codexCalls(sb).filter((c) => c.argv[0] === 'queue').length;
+
+      const landing = await connect('claude', claudeAgent.pid, undefined, { FAKE_CODEX_STEER: 'land' });
+      const before = queued();
+      assert.equal(
+        toolText(await call(landing, 'send_message', { to: 'codex:steer', message: 'into the turn' })),
+        `Message delivered to ${ref}. It's in the middle of a turn: the message went into that turn, and it reads it after its current step.`,
+      );
+      const [steer] = steers();
+      assert.equal(steer.params.threadId, 'thread-st');
+      assert.equal(steer.params.expectedTurnId, 'turn-1');
+      assert.match(steer.params.input[0].text, /into the turn\n<\/telepathy-peer-message>$/);
+      assert.equal(queued(), before, 'not also queued');
+      const inbox = path.join(sb.home, 'peers', 'codex-thread-st', 'inbox');
+      assert.equal(fs.existsSync(inbox) ? fs.readdirSync(inbox).length : 0, 0, 'nothing left for a hook to deliver again');
+
+      for (const [mode, body] of [['drop', 'dropped'], ['notfound', 'no daemon thread'], ['', 'no daemon']] as const) {
+        const client = await connect('claude', claudeAgent.pid, undefined, { FAKE_CODEX_STEER: mode, TELEPATHY_CODEX_STEER_LAND_MS: '300' });
+        const was = queued();
+        assert.equal(
+          toolText(await call(client, 'send_message', { to: 'codex:steer', message: body })),
+          `Message queued for ${ref}. It's in the middle of a turn, so the message is delivered only after that turn ends.`,
+          mode,
+        );
+        assert.equal(queued(), was + 1, `${mode}: queued instead`);
+      }
+    });
+
     test('ListAgents output of an unknown shape gets the Codex sessions as a note instead', () => {
       const claudeAgent = spawnAgent();
       const codexAgent = spawnAgent();

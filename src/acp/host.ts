@@ -8,7 +8,7 @@ import type { Agent } from '../core/agents.ts';
 import { harnessProvidesMcp } from '../cli/launch.ts';
 import { mcpChildEnv } from '../mcp-env.ts';
 import { copilotLogHasMarker } from '../core/confirm.ts';
-import { findRollout } from '../core/codex-activity.ts';
+import { rolloutWatch } from '../core/codex-activity.ts';
 import { copilotEventsFile, readSession, sessionPeerId } from '../core/peers.ts';
 import { VERSION } from '../core/version.ts';
 import { resolveArgvPath } from '../cli/entry.ts';
@@ -222,46 +222,6 @@ function promptMarker(text: string): string | undefined {
 function advertisesSteering(result: unknown): boolean {
   const meta = (result as { _meta?: { steering?: { supported?: unknown } } } | undefined)?._meta;
   return meta?.steering?.supported === true;
-}
-
-/**
- * Watches what the Codex thread's log gains from now on, so a marker can be looked for without reading a log that
- * can run to hundreds of megabytes. A new segment of the thread is read from its start.
- */
-function rolloutWatch(codexHome: string, threadId: string): ((marker: string) => boolean) | undefined {
-  let file = findRollout(codexHome, threadId);
-  if (!file) return undefined;
-  const sizeOf = (f: string) => {
-    try {
-      return fs.statSync(f).size;
-    } catch {
-      return 0;
-    }
-  };
-  let offset = sizeOf(file);
-  let seen = '';
-  return (marker) => {
-    if (seen.includes(marker)) return true;
-    const current = findRollout(codexHome, threadId);
-    if (current && current !== file) {
-      file = current;
-      offset = 0;
-    }
-    const size = sizeOf(file as string);
-    if (size > offset) {
-      const fd = fs.openSync(file as string, 'r');
-      try {
-        const chunk = Buffer.alloc(size - offset);
-        fs.readSync(fd, chunk, 0, chunk.length, offset);
-        offset = size;
-        // Keep a little of the previous read, so a marker split across two reads is still found.
-        seen = seen.slice(-200) + chunk.toString('utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
-    return seen.includes(marker);
-  };
 }
 
 /**
