@@ -14,7 +14,9 @@ Then open `/hooks` in a Codex session and approve telepathy's four hooks (press 
 telepathy never edits `config.toml` itself). Codex 0.166 and later fold the plugin's files into each hook's hash, so
 every telepathy update leaves the hooks "modified" and Codex stops running them until they are approved again.
 `telepathy update` and the daily auto-update re-approve the hooks you had approved before; a hook you never approved
-is left for you or `telepathy setup`.
+is left for you or `telepathy setup`. When Codex's shared background server is running, the approval goes through it,
+which reloads the sessions it runs: an open session picks up the new approval instead of failing every hook with
+"plugin contents changed; hook approval required" until it restarts.
 
 PostToolUse and UserPromptSubmit hand messages over during a turn and with your next prompt; without them, a busy
 Codex gets a message only when its turn ends. PermissionRequest only records that a permission prompt is waiting for

@@ -19975,12 +19975,137 @@ function rolloutWatch(codexHome, threadId) {
 }
 
 // src/core/codex-queue.ts
-import { execFile, spawn } from "node:child_process";
-import crypto2 from "node:crypto";
+import { execFile, spawn as spawn2 } from "node:child_process";
 import os5 from "node:os";
 import path9 from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
+
+// src/core/codex-daemon.ts
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+
+// src/core/version.ts
+var VERSION = true ? "0.15.1" : "0.0.0-dev";
+
+// src/core/codex-daemon.ts
+function clientFrame(text) {
+  const payload = Buffer.from(text, "utf8");
+  const mask = crypto.randomBytes(4);
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([129, 128 | payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 129;
+    header[1] = 128 | 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 129;
+    header[1] = 128 | 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+function withCodexDaemon(bin, env, timeoutMs, fn) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ["app-server", "proxy"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.on("error", () => {
+    });
+    let stderr = "";
+    let settled = false;
+    let nextId = 0;
+    const pending = /* @__PURE__ */ new Map();
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer2);
+      for (const waiter of pending.values()) waiter.reject(err ?? new Error("closed"));
+      pending.clear();
+      child.kill();
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer2 = setTimeout(() => finish(new Error("Codex's background server did not answer")), timeoutMs);
+    child.on("error", (err) => finish(err));
+    child.on("exit", () => finish(new Error(stderr.trim().split("\n").at(-1) || "Codex's background server is not running")));
+    child.stderr.on("data", (d) => stderr += String(d));
+    const write = (msg) => child.stdin.write(clientFrame(JSON.stringify({ jsonrpc: "2.0", ...msg })));
+    const rpc = {
+      request: (method, params) => new Promise((resolveRequest, rejectRequest) => {
+        const id = nextId++;
+        pending.set(id, { resolve: resolveRequest, reject: rejectRequest });
+        write({ id, method, ...params === void 0 ? {} : { params } });
+      }),
+      notify: (method, params) => write({ method, ...params === void 0 ? {} : { params } })
+    };
+    const onMessage = (msg) => {
+      if (typeof msg.id !== "number" || msg.method !== void 0) return;
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error.message ?? "request failed"));
+      else waiter.resolve(msg.result);
+    };
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    child.stdout.on("data", (data) => {
+      buf = Buffer.concat([buf, data]);
+      if (!upgraded) {
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const status = buf.subarray(0, end).toString("latin1").split("\r\n")[0];
+        if (!/^HTTP\/1\.1 101/.test(status)) return finish(new Error(`Codex's background server refused the connection (${status})`));
+        buf = buf.subarray(end + 4);
+        upgraded = true;
+        void (async () => {
+          await rpc.request("initialize", { clientInfo: { name: "telepathy", version: VERSION }, capabilities: { experimentalApi: true } });
+          rpc.notify("initialized");
+          return fn(rpc);
+        })().then(
+          (value) => finish(void 0, value),
+          (err) => finish(err instanceof Error ? err : new Error(String(err)))
+        );
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 127;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buf.length < offset + len) return;
+        const opcode = buf[0] & 15;
+        const payload = buf.subarray(offset, offset + len).toString("utf8");
+        buf = buf.subarray(offset + len);
+        if (opcode === 8) return finish(new Error("Codex's background server closed the connection"));
+        if (opcode !== 1) continue;
+        try {
+          onMessage(JSON.parse(payload));
+        } catch {
+        }
+      }
+    });
+    child.stdin.write(
+      `GET / HTTP/1.1\r
+Host: localhost\r
+Upgrade: websocket\r
+Connection: Upgrade\r
+Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r
+Sec-WebSocket-Version: 13\r
+\r
+`
+    );
+  });
+}
 
 // src/core/installs.ts
 import fs4 from "node:fs";
@@ -20085,7 +20210,7 @@ function sandboxSpawnBlock(cmd, env = process.env) {
 }
 
 // src/core/messages.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 import fs9 from "node:fs";
 import path8 from "node:path";
 
@@ -20094,9 +20219,6 @@ import { createHash } from "node:crypto";
 import fs8 from "node:fs";
 import os4 from "node:os";
 import path7 from "node:path";
-
-// src/core/version.ts
-var VERSION = true ? "0.15.1" : "0.0.0-dev";
 
 // src/core/codex-launch.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -20992,7 +21114,7 @@ var ARCHIVE_KEEP = 200;
 var MSG_FILE_RE = /^m-[0-9a-z]+-[0-9a-f]+\.json$/;
 var partyOf = (peer) => ({ id: peer.id, agent: peer.agent, name: peer.name, address: peer.address });
 function newMessageId() {
-  return `m-${Date.now().toString(36).padStart(9, "0")}-${crypto.randomBytes(3).toString("hex")}`;
+  return `m-${Date.now().toString(36).padStart(9, "0")}-${crypto2.randomBytes(3).toString("hex")}`;
 }
 function writeToInbox(msg) {
   writeJsonAtomic(path8.join(inboxDir(msg.to.id), `${msg.id}.json`), msg);
@@ -21215,7 +21337,7 @@ async function deleteFromCodexQueue(threadId, queueIds, codexHome, timeoutMs = 1
 }
 function appServerDeletes(bin, threadId, queueIds, codexHome, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["app-server"], { env: codexEnv(codexHome), stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn2(bin, ["app-server"], { env: codexEnv(codexHome), stdio: ["pipe", "pipe", "ignore"] });
     const results = /* @__PURE__ */ new Map();
     const finish = (err) => {
       clearTimeout(timer2);
@@ -21260,7 +21382,13 @@ async function steerIntoCodex(threadId, turnId, text, codexHome, timeoutMs = 8e3
     const binary = sandboxBinaryBlock(bin);
     if (binary) throw new Error(binary);
     try {
-      return await steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs);
+      await withCodexDaemon(
+        bin,
+        codexEnv(codexHome),
+        timeoutMs,
+        (rpc) => rpc.request("turn/steer", { threadId, expectedTurnId: turnId, input: [{ type: "text", text, text_elements: [] }] })
+      );
+      return;
     } catch (err) {
       lastError = err;
       if (err.code !== "ENOENT") break;
@@ -21268,114 +21396,9 @@ async function steerIntoCodex(threadId, turnId, text, codexHome, timeoutMs = 8e3
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
-function clientFrame(text) {
-  const payload = Buffer.from(text, "utf8");
-  const mask = crypto2.randomBytes(4);
-  let header;
-  if (payload.length < 126) {
-    header = Buffer.from([129, 128 | payload.length]);
-  } else if (payload.length < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 129;
-    header[1] = 128 | 126;
-    header.writeUInt16BE(payload.length, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 129;
-    header[1] = 128 | 127;
-    header.writeBigUInt64BE(BigInt(payload.length), 2);
-  }
-  const masked = Buffer.alloc(payload.length);
-  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
-  return Buffer.concat([header, mask, masked]);
-}
-function steerThroughProxy(bin, threadId, turnId, text, codexHome, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["app-server", "proxy"], { env: codexEnv(codexHome), stdio: ["pipe", "pipe", "pipe"] });
-    let stderr = "";
-    let settled = false;
-    const finish = (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer2);
-      child.kill();
-      if (err) reject(err);
-      else resolve();
-    };
-    const timer2 = setTimeout(() => finish(new Error("Codex's background server did not answer")), timeoutMs);
-    child.on("error", (err) => finish(err));
-    child.on("exit", () => finish(new Error(stderr.trim().split("\n").at(-1) || "Codex's background server is not running")));
-    child.stderr.on("data", (d) => stderr += String(d));
-    const send = (msg) => child.stdin.write(clientFrame(JSON.stringify({ jsonrpc: "2.0", ...msg })));
-    let buf = Buffer.alloc(0);
-    let upgraded = false;
-    const handle = (msg) => {
-      if (msg.id === 0) {
-        if (msg.error) return finish(new Error(msg.error.message ?? "initialize failed"));
-        send({ method: "initialized" });
-        send({
-          id: 1,
-          method: "turn/steer",
-          params: { threadId, expectedTurnId: turnId, input: [{ type: "text", text, text_elements: [] }] }
-        });
-      } else if (msg.id === 1) {
-        finish(msg.error ? new Error(msg.error.message ?? "turn/steer failed") : void 0);
-      }
-    };
-    child.stdout.on("data", (data) => {
-      buf = Buffer.concat([buf, data]);
-      if (!upgraded) {
-        const end = buf.indexOf("\r\n\r\n");
-        if (end < 0) return;
-        const status = buf.subarray(0, end).toString("latin1").split("\r\n")[0];
-        if (!/^HTTP\/1\.1 101/.test(status)) return finish(new Error(`Codex's background server refused the connection (${status})`));
-        buf = buf.subarray(end + 4);
-        upgraded = true;
-        send({
-          id: 0,
-          method: "initialize",
-          params: { clientInfo: { name: "telepathy", version: VERSION }, capabilities: { experimentalApi: true } }
-        });
-      }
-      while (buf.length >= 2) {
-        let len = buf[1] & 127;
-        let offset = 2;
-        if (len === 126) {
-          if (buf.length < 4) return;
-          len = buf.readUInt16BE(2);
-          offset = 4;
-        } else if (len === 127) {
-          if (buf.length < 10) return;
-          len = Number(buf.readBigUInt64BE(2));
-          offset = 10;
-        }
-        if (buf.length < offset + len) return;
-        const opcode = buf[0] & 15;
-        const payload = buf.subarray(offset, offset + len).toString("utf8");
-        buf = buf.subarray(offset + len);
-        if (opcode === 8) return finish(new Error("Codex's background server closed the connection"));
-        if (opcode !== 1) continue;
-        try {
-          handle(JSON.parse(payload));
-        } catch {
-        }
-      }
-    });
-    child.stdin.write(
-      `GET / HTTP/1.1\r
-Host: localhost\r
-Upgrade: websocket\r
-Connection: Upgrade\r
-Sec-WebSocket-Key: ${crypto2.randomBytes(16).toString("base64")}\r
-Sec-WebSocket-Version: 13\r
-\r
-`
-    );
-  });
-}
 
 // src/core/wake.ts
-import { spawn as spawn2 } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
 import crypto3 from "node:crypto";
 import fs10 from "node:fs";
 import path10 from "node:path";
@@ -21677,7 +21700,7 @@ function runCommand(argv, payload, timeoutMs) {
     return Promise.resolve({ ok: false, how: "command", detail: "command is empty" });
   }
   return new Promise((resolve) => {
-    const child = spawn2(bin, argv.slice(1), { stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn3(bin, argv.slice(1), { stdio: ["pipe", "ignore", "ignore"] });
     const timerId = setTimeout(() => {
       child.kill("SIGKILL");
     }, timeoutMs);
@@ -23156,7 +23179,7 @@ function guideLines(agent, opts = {}) {
 var guideText = (agent, opts = {}) => guideLines(agent, opts).join("\n");
 
 // src/agent/tools.ts
-import { execFileSync as execFileSync6, spawn as spawn3 } from "node:child_process";
+import { execFileSync as execFileSync6, spawn as spawn4 } from "node:child_process";
 import fs17 from "node:fs";
 import path19 from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23545,7 +23568,7 @@ function launchAgent(parent, args) {
 function spawnHost(dir, cwd) {
   const { cmd, args: argv } = hostCommand(dir);
   const log = fs17.openSync(path19.join(dir, "host.log"), "a");
-  const child = spawn3(cmd, argv, { cwd, detached: true, stdio: ["ignore", log, log], env: process.env });
+  const child = spawn4(cmd, argv, { cwd, detached: true, stdio: ["ignore", log, log], env: process.env });
   let spawnError;
   child.on("error", (err) => spawnError = err.message);
   child.unref();

@@ -69,15 +69,16 @@ if (args[0] === '--version') {
 } else if (args.includes('--sleep')) {
   setInterval(() => {}, 1 << 30);
 } else if (name === 'codex' && args[0] === 'app-server') {
-  const rl = readline.createInterface({ input: process.stdin });
-  rl.on('line', (line) => {
-    let msg;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      return;
-    }
-    log({ event: 'rpc', method: msg.method, id: msg.id, params: msg.params });
+  // `app-server proxy` is Codex's shared background server over WebSocket. FAKE_CODEX_DAEMON=1: one is running and
+  // answers like the app-server below; otherwise the proxy finds none and exits.
+  const daemon = args[1] === 'proxy';
+  if (daemon && process.env.FAKE_CODEX_DAEMON !== '1') {
+    process.stderr.write('Error: the app-server daemon is not running\n');
+    process.exit(1);
+  }
+  let send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+  const handle = (msg) => {
+    log({ event: 'rpc', via: daemon ? 'daemon' : 'app-server', method: msg.method, id: msg.id, params: msg.params });
     if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'fake-codex' } });
     else if (msg.method === 'thread/start') {
       send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: process.env.FAKE_THREAD_ID || 'thread-fake-1' } } });
@@ -103,7 +104,48 @@ if (args[0] === '--version') {
       fs.writeFileSync(process.env.FAKE_CODEX_HOOK_STATE, JSON.stringify(approved));
       send({ jsonrpc: '2.0', id: msg.id, result: { status: 'ok', version: 'v1', filePath: 'config.toml' } });
     } else if (msg.id !== undefined && msg.method) send({ jsonrpc: '2.0', id: msg.id, result: {} });
-  });
+  };
+  if (!daemon) {
+    readline.createInterface({ input: process.stdin }).on('line', (line) => {
+      try {
+        handle(JSON.parse(line));
+      } catch {
+        // not JSON
+      }
+    });
+  } else {
+    send = (obj) => {
+      const payload = Buffer.from(JSON.stringify(obj));
+      const header =
+        payload.length < 126 ? Buffer.from([0x81, payload.length]) : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
+      process.stdout.write(Buffer.concat([header, payload]));
+    };
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    process.stdin.on('data', (data) => {
+      buf = Buffer.concat([buf, data]);
+      if (!upgraded) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        buf = buf.subarray(end + 4);
+        upgraded = true;
+        process.stdout.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+      }
+      while (buf.length >= 6) {
+        let len = buf[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        }
+        if (buf.length < offset + 4 + len) return;
+        const mask = buf.subarray(offset, offset + 4);
+        const payload = Buffer.from(buf.subarray(offset + 4, offset + 4 + len).map((b, i) => b ^ mask[i % 4]));
+        buf = buf.subarray(offset + 4 + len);
+        handle(JSON.parse(payload.toString()));
+      }
+    });
+  }
 } else if ((name === 'opencode' || name === 'kilo') && args[0] === 'serve') {
   const known = process.env.FAKE_OC_SESSION || 'ses_fake';
   const server = http.createServer((req, res) => {

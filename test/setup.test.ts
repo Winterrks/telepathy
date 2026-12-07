@@ -25,7 +25,7 @@ function binDir(names: string[]): string {
 interface World {
   sb: Sandbox;
   env: NodeJS.ProcessEnv;
-  log: () => { cmd?: string; args?: string[]; event?: string; method?: string; params?: unknown }[];
+  log: () => { cmd?: string; args?: string[]; event?: string; method?: string; params?: unknown; via?: string }[];
   hookState: string;
   done: () => void;
 }
@@ -205,6 +205,23 @@ test('update and doctor name an agent program macOS is holding, and still run on
     const approved = await cli(['doctor'], w.env);
     assert.match(approved.stdout, /- Codex: codex\n/);
     assert.equal(versionChecks(), before);
+  } finally {
+    w.done();
+  }
+});
+
+test("with Codex's background server running, hooks are approved through it, so its open sessions reload", async () => {
+  const w = world(['codex', 'npm'], { FAKE_CODEX_HOOKS: HOOKS(['modified', 'modified', 'modified', 'modified']), FAKE_CODEX_DAEMON: '1' });
+  plantCodex(w.sb);
+  try {
+    const result = await cli(['setup'], w.env);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Codex: .*approved 4 hooks/);
+    const writes = w.log().filter((entry) => entry.method === 'config/batchWrite');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].via, 'daemon');
+    assert.equal((writes[0].params as { reloadUserConfig?: boolean }).reloadUserConfig, true);
+    assert.equal(w.log().filter((entry) => entry.via === 'app-server' && entry.method === 'hooks/list').length, 0, 'no separate app-server');
   } finally {
     w.done();
   }

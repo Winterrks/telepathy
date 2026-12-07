@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { LineRpc } from '../acp/rpc.ts';
+import { type DaemonRpc, withCodexDaemon } from './codex-daemon.ts';
 import { gatekeeperHold, heldNote } from './gatekeeper.ts';
 import { outsideIsolatedHome } from './installs.ts';
 import { configuredEnv } from './paths.ts';
@@ -13,6 +14,11 @@ import { VERSION } from './version.ts';
  * them again. Codex's app-server has the same two calls its `/hooks` screen uses: `hooks/list` for the current hash
  * and `config/batchWrite`, which writes `trusted_hash` (and Codex itself splits out `trusted_content_hash`).
  * Telepathy never edits config.toml; Codex does the write.
+ *
+ * Both go to Codex's shared background server first, when one runs: the sessions a terminal `codex` runs there hold
+ * the approval they loaded, and a write there reloads it, so an open session stops failing its hooks after an update
+ * ("plugin contents changed; hook approval required"). A separate `codex app-server` writes the same file, but the
+ * open sessions never see it.
  */
 
 export type HookTrust = 'managed' | 'untrusted' | 'trusted' | 'modified';
@@ -50,7 +56,30 @@ function codexBlocked(): string | undefined {
   return undefined;
 }
 
-async function withAppServer<T>(fn: (rpc: LineRpc) => Promise<T>): Promise<T> {
+type Rpc = Pick<DaemonRpc, 'request'>;
+
+const daemonMs = () => Math.min(timeoutMs(), 10_000);
+
+/** The daemon when one answers; otherwise a `codex app-server` of its own. */
+async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>): Promise<T> {
+  const blocked = codexBlocked();
+  if (blocked) throw new Error(blocked);
+  const held = await gatekeeperHold('codex');
+  if (held) throw new Error(heldNote('codex', held));
+  let reached = false;
+  try {
+    return await withCodexDaemon('codex', process.env, daemonMs(), (rpc) => {
+      reached = true;
+      return fn(rpc);
+    });
+  } catch (err) {
+    // A failure inside the daemon is the answer; only no daemon (or no answer from it) falls back.
+    if (reached) throw err;
+    return withAppServer(fn);
+  }
+}
+
+async function withAppServer<T>(fn: (rpc: Rpc) => Promise<T>): Promise<T> {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   // macOS would hold it for an approval on the Mac's screen, and the app-server would never answer.
@@ -86,7 +115,7 @@ async function withAppServer<T>(fn: (rpc: LineRpc) => Promise<T>): Promise<T> {
 
 const isTelepathy = (hook: { pluginId?: unknown }) => typeof hook.pluginId === 'string' && hook.pluginId.startsWith('telepathy@');
 
-async function listHooks(rpc: LineRpc): Promise<CodexHook[]> {
+async function listHooks(rpc: Rpc): Promise<CodexHook[]> {
   const result = (await rpc.request('hooks/list', { cwds: [os.homedir()] })) as { data?: { hooks?: unknown[] }[] } | undefined;
   const seen = new Map<string, CodexHook>();
   for (const entry of result?.data ?? []) {
@@ -108,7 +137,7 @@ async function listHooks(rpc: LineRpc): Promise<CodexHook[]> {
 /** Telepathy's plugin hooks as Codex sees them now. Read-only. */
 export async function telepathyCodexHooks(): Promise<{ hooks: CodexHook[]; error?: string }> {
   try {
-    return { hooks: await withAppServer(listHooks) };
+    return { hooks: await withCodex(listHooks) };
   } catch (err) {
     return { hooks: [], error: (err as Error).message };
   }
@@ -120,7 +149,7 @@ export async function telepathyCodexHooks(): Promise<{ hooks: CodexHook[]; error
  */
 export async function trustTelepathyCodexHooks(statuses: readonly HookTrust[]): Promise<TrustResult> {
   try {
-    return await withAppServer(async (rpc) => {
+    return await withCodex(async (rpc) => {
       const hooks = await listHooks(rpc);
       const due = hooks.filter((hook) => statuses.includes(hook.trustStatus));
       const left = hooks.filter((hook) => !due.includes(hook));

@@ -1,7 +1,7 @@
 import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);
 
 // src/update-all.ts
-import { spawn as spawn3 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import fs8 from "node:fs";
 import os5 from "node:os";
 import path9 from "node:path";
@@ -756,7 +756,7 @@ function retiredAdapter(acp, env = process.env) {
 }
 
 // src/core/codex-hooks.ts
-import { spawn as spawn2 } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
 import os4 from "node:os";
 
 // src/acp/rpc.ts
@@ -831,8 +831,134 @@ var LineRpc = class {
   }
 };
 
+// src/core/codex-daemon.ts
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+
+// src/core/version.ts
+var VERSION = true ? "0.15.1" : "0.0.0-dev";
+
+// src/core/codex-daemon.ts
+function clientFrame(text) {
+  const payload = Buffer.from(text, "utf8");
+  const mask = crypto.randomBytes(4);
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([129, 128 | payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 129;
+    header[1] = 128 | 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 129;
+    header[1] = 128 | 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+function withCodexDaemon(bin, env, timeoutMs2, fn) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ["app-server", "proxy"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.on("error", () => {
+    });
+    let stderr = "";
+    let settled = false;
+    let nextId = 0;
+    const pending = /* @__PURE__ */ new Map();
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const waiter of pending.values()) waiter.reject(err ?? new Error("closed"));
+      pending.clear();
+      child.kill();
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error("Codex's background server did not answer")), timeoutMs2);
+    child.on("error", (err) => finish(err));
+    child.on("exit", () => finish(new Error(stderr.trim().split("\n").at(-1) || "Codex's background server is not running")));
+    child.stderr.on("data", (d) => stderr += String(d));
+    const write = (msg) => child.stdin.write(clientFrame(JSON.stringify({ jsonrpc: "2.0", ...msg })));
+    const rpc = {
+      request: (method, params) => new Promise((resolveRequest, rejectRequest) => {
+        const id = nextId++;
+        pending.set(id, { resolve: resolveRequest, reject: rejectRequest });
+        write({ id, method, ...params === void 0 ? {} : { params } });
+      }),
+      notify: (method, params) => write({ method, ...params === void 0 ? {} : { params } })
+    };
+    const onMessage = (msg) => {
+      if (typeof msg.id !== "number" || msg.method !== void 0) return;
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error.message ?? "request failed"));
+      else waiter.resolve(msg.result);
+    };
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    child.stdout.on("data", (data) => {
+      buf = Buffer.concat([buf, data]);
+      if (!upgraded) {
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const status = buf.subarray(0, end).toString("latin1").split("\r\n")[0];
+        if (!/^HTTP\/1\.1 101/.test(status)) return finish(new Error(`Codex's background server refused the connection (${status})`));
+        buf = buf.subarray(end + 4);
+        upgraded = true;
+        void (async () => {
+          await rpc.request("initialize", { clientInfo: { name: "telepathy", version: VERSION }, capabilities: { experimentalApi: true } });
+          rpc.notify("initialized");
+          return fn(rpc);
+        })().then(
+          (value) => finish(void 0, value),
+          (err) => finish(err instanceof Error ? err : new Error(String(err)))
+        );
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 127;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buf.length < offset + len) return;
+        const opcode = buf[0] & 15;
+        const payload = buf.subarray(offset, offset + len).toString("utf8");
+        buf = buf.subarray(offset + len);
+        if (opcode === 8) return finish(new Error("Codex's background server closed the connection"));
+        if (opcode !== 1) continue;
+        try {
+          onMessage(JSON.parse(payload));
+        } catch {
+        }
+      }
+    });
+    child.stdin.write(
+      `GET / HTTP/1.1\r
+Host: localhost\r
+Upgrade: websocket\r
+Connection: Upgrade\r
+Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r
+Sec-WebSocket-Version: 13\r
+\r
+`
+    );
+  });
+}
+
 // src/core/gatekeeper.ts
-import { execFileSync as execFileSync3, spawn } from "node:child_process";
+import { execFileSync as execFileSync3, spawn as spawn2 } from "node:child_process";
 import fs6 from "node:fs";
 import path6 from "node:path";
 var USER_APPROVED = 64;
@@ -866,7 +992,7 @@ function doesNotAnswer(file) {
   let probe = probes.get(file);
   if (!probe) {
     probe = new Promise((resolve) => {
-      const child = spawn(file, ["--version"], { stdio: "ignore" });
+      const child = spawn2(file, ["--version"], { stdio: "ignore" });
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
         resolve(true);
@@ -892,9 +1018,6 @@ function heldNote(cmd, file) {
   return `\`${cmd}\` didn't start within ${Math.max(1, Math.round(probeMs() / 1e3))}s, and ${file} still has the quarantine flag it was downloaded with, so macOS is most likely holding it for an approval on this Mac's screen. Run \`${cmd} --version\` in Terminal on this Mac and click Open if macOS asks, or clear the flag with \`xattr -d com.apple.quarantine ${shellWord(file)}\`.`;
 }
 
-// src/core/version.ts
-var VERSION = true ? "0.15.1" : "0.0.0-dev";
-
 // src/core/codex-hooks.ts
 var timeoutMs = () => {
   const raw = Number(process.env.TELEPATHY_CODEX_HOOKS_TIMEOUT_MS);
@@ -909,12 +1032,29 @@ function codexBlocked() {
   }
   return void 0;
 }
+var daemonMs = () => Math.min(timeoutMs(), 1e4);
+async function withCodex(fn) {
+  const blocked = codexBlocked();
+  if (blocked) throw new Error(blocked);
+  const held = await gatekeeperHold("codex");
+  if (held) throw new Error(heldNote("codex", held));
+  let reached = false;
+  try {
+    return await withCodexDaemon("codex", process.env, daemonMs(), (rpc) => {
+      reached = true;
+      return fn(rpc);
+    });
+  } catch (err) {
+    if (reached) throw err;
+    return withAppServer(fn);
+  }
+}
 async function withAppServer(fn) {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
   if (held) throw new Error(heldNote("codex", held));
-  const child = spawn2("codex", ["app-server"], { cwd: os4.homedir(), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn3("codex", ["app-server"], { cwd: os4.homedir(), stdio: ["pipe", "pipe", "ignore"] });
   child.stdin.on("error", () => {
   });
   const rpc = new LineRpc(
@@ -964,7 +1104,7 @@ async function listHooks(rpc) {
 }
 async function trustTelepathyCodexHooks(statuses) {
   try {
-    return await withAppServer(async (rpc) => {
+    return await withCodex(async (rpc) => {
       const hooks = await listHooks(rpc);
       const due = hooks.filter((hook) => statuses.includes(hook.trustStatus));
       const left = hooks.filter((hook) => !due.includes(hook));
@@ -1178,7 +1318,7 @@ async function runHarnessCommand({ cmd, args }, cwd = os5.homedir()) {
   if (held) return { ok: false, output: heldNote(cmd, held), held: true };
   return new Promise((resolve) => {
     let output = "";
-    const child = spawn3(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn4(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
     const timer = setTimeout(() => child.kill("SIGKILL"), STEP_TIMEOUT_MS);
     child.stdout.on("data", (d) => output += d);
     child.stderr.on("data", (d) => output += d);
