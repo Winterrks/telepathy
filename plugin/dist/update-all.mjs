@@ -893,7 +893,7 @@ function heldNote(cmd, file) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.15.0" : "0.0.0-dev";
+var VERSION = true ? "0.15.1" : "0.0.0-dev";
 
 // src/core/codex-hooks.ts
 var timeoutMs = () => {
