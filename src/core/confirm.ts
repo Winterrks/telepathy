@@ -144,8 +144,10 @@ function claudeTranscript(peer: Peer, marker: string): TranscriptLook {
   if (process.env.CLAUDE_CONFIG_DIR && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
     files.add(path.join(projects, process.env.CLAUDE_CODE_PROJECT_DIR_NAME, name));
   }
+  // The folder is named after the directory Claude Code started in; the session's cwd can move away from it.
+  // Check every project folder: one existsSync each, and people keep hundreds of them.
   try {
-    for (const dir of fs.readdirSync(projects).slice(0, 80)) {
+    for (const dir of fs.readdirSync(projects)) {
       files.add(path.join(projects, dir, name));
     }
   } catch {

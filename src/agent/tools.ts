@@ -223,6 +223,12 @@ export function launchAgent(parent: AgentParent, args: StartArgs): Launched {
   };
   writeSpec(dir, spec);
   if (args.permissions) updatePolicy(dir, { mode: args.permissions.mode, allow: args.permissions.allow, model: args.permissions.model });
+  const { child, spawnError } = spawnHost(dir, cwd);
+  return { ok: true, dir, spec, address: `${harness}:${slug}`, child, spawnError };
+}
+
+/** Spawns the detached agent host on an agent's folder. */
+function spawnHost(dir: string, cwd: string): { child: ChildProcess; spawnError: () => string | undefined } {
   const { cmd, args: argv } = hostCommand(dir);
   const log = fs.openSync(path.join(dir, 'host.log'), 'a');
   const child = spawn(cmd, argv, { cwd, detached: true, stdio: ['ignore', log, log], env: process.env });
@@ -231,7 +237,95 @@ export function launchAgent(parent: AgentParent, args: StartArgs): Launched {
   child.on('error', (err) => (spawnError = err.message));
   child.unref();
   fs.closeSync(log);
-  return { ok: true, dir, spec, address: `${harness}:${slug}`, child, spawnError: () => spawnError };
+  return { child, spawnError: () => spawnError };
+}
+
+/** Waits for a spawned host to be ready. Stops it, and says why, when it fails or takes too long. */
+async function awaitHost(dir: string, child: ChildProcess, spawnError: () => string | undefined): Promise<{ state: AgentState } | { error: string }> {
+  const deadline = Date.now() + startWaitMs();
+  while (Date.now() < deadline) {
+    const state = readState(dir);
+    if (state?.status === 'failed') return { error: state.error ?? 'failed to start' };
+    if (state?.status === 'ready' && state.address && state.peerId) return { state };
+    const failure = spawnError();
+    if (failure) return { error: `could not run the agent host (${failure})` };
+    if (child.exitCode !== null && !hostAlive(readState(dir))) break;
+    await sleep(150);
+  }
+  try {
+    if (child.pid) process.kill(child.pid, 'SIGTERM');
+  } catch {
+    // already gone
+  }
+  // A host killed before it was ready never reaches its own cleanup.
+  for (let i = 0; i < 20 && child.exitCode === null && child.pid && isAlive(child.pid); i++) await sleep(100);
+  return { error: `did not get ready within ${Math.round(startWaitMs() / 1000)}s. See ${path.join(dir, 'host.log')}` };
+}
+
+export type Resumed = { address: string; note: string } | { error: string };
+
+/**
+ * A send to an agent this session started that has stopped (its parent session restarted, stop_agent, a crash):
+ * its host starts again on the same folder and loads the harness's saved conversation, so the message goes on from
+ * where it left off. Undefined when `to` is no stopped agent of this session that can be resumed here.
+ */
+export async function resumeStoppedAgent(self: Peer, to: string): Promise<Resumed | undefined> {
+  const found = findChild(self, to);
+  if ('error' in found) return undefined;
+  const { dir, spec } = found;
+  const before = readState(dir);
+  if (hostAlive(before) || spec.remote) return undefined;
+  const sessionId = before?.sessionId ?? spec.resume?.sessionId;
+  if (!sessionId) return undefined;
+  const address = before?.address ?? `${spec.harness}:${spec.slug}`;
+  const label = agentLabel(spec.harness);
+
+  // Two sends at once resume it once: the other waits for that host.
+  const lock = path.join(dir, 'resuming');
+  try {
+    fs.mkdirSync(lock);
+  } catch {
+    let age = 0;
+    try {
+      age = Date.now() - fs.statSync(lock).mtimeMs;
+    } catch {
+      // released just now
+    }
+    if (age > startWaitMs() + 10_000) {
+      fs.rmSync(lock, { recursive: true, force: true });
+      return resumeStoppedAgent(self, to);
+    }
+    for (const deadline = Date.now() + startWaitMs() + 5000; Date.now() < deadline && fs.existsSync(lock); ) await sleep(150);
+    const now = readState(dir);
+    return hostAlive(now) && now?.status === 'ready'
+      ? { address: now.address ?? address, note: `${address} was resumed in its saved ${label} conversation.` }
+      : { error: `Not delivered: ${address} has stopped, and resuming it failed: ${now?.error ?? 'its host did not start'}.` };
+  }
+  try {
+    if (!fs.existsSync(spec.cwd)) {
+      return { error: `Not delivered: ${address} has stopped, and its folder ${spec.cwd} is gone, so it can't be resumed. Start a new agent with start_agent to go on.` };
+    }
+    // What the last run left: an open task marker of a server that is gone, permission requests nobody answers now.
+    fs.rmSync(path.join(dir, 'task'), { recursive: true, force: true });
+    fs.rmSync(permissionsDir(dir), { recursive: true, force: true });
+    const parent = parentOf(self);
+    const { parentProcess: _old, ...rest } = spec;
+    writeSpec(dir, {
+      ...rest,
+      parent: parent.party,
+      ...(parent.process ? { parentProcess: parent.process } : {}),
+      resume: { sessionId, at: new Date().toISOString() },
+    });
+    const { child, spawnError } = spawnHost(dir, spec.cwd);
+    const ready = await awaitHost(dir, child, spawnError);
+    if ('error' in ready) {
+      return { error: `Not delivered: ${address} has stopped, and resuming it failed: ${label} ${ready.error}. Its transcript: ${transcriptFile(dir)}. Start a new agent with start_agent to go on.`.replace(/\.\. /, '. ') };
+    }
+    const why = before?.stopReason ? ` (it had stopped${before.stoppedAt ? ` at ${before.stoppedAt}` : ''}: ${before.stopReason})` : '';
+    return { address: ready.state.address ?? address, note: `Resumed ${address} in its saved ${label} conversation${why}.` };
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -268,7 +362,8 @@ export function startedText(
     policyLine(state.policy, state.noAutoMode, agentLabel(spec.harness)),
     `It works in the background. When its turn ends, its final message arrives here as a message from it ` +
       `(kind="agent-result") with that transcript path. Don't wait or poll for it. Continue it with send_message to ` +
-      `"${where.address}"; stop it with stop_agent when you no longer need it.`,
+      `"${where.address}"; stop it with stop_agent when you no longer need it. If it stops (stop_agent, a crash, your ` +
+      `session restarting), send_message to it resumes it in its saved conversation.`,
     ...(state.notes ?? []),
   ]
     .filter(Boolean)
@@ -279,36 +374,15 @@ export async function startAgentTool(self: Peer, args: StartArgs): Promise<ToolR
   const launched = launchAgent(parentOf(self), args);
   if (!launched.ok) return failed(launched.text);
   const { dir, spec, child } = launched;
-  const { harness } = spec;
-
-  const deadline = Date.now() + startWaitMs();
-  while (Date.now() < deadline) {
-    const state = readState(dir);
-    if (state?.status === 'failed') return failed(`Not started: ${agentLabel(harness)} ${state.error ?? 'failed to start'}.`.replace(/\.\.$/, '.'));
-    if (state?.status === 'ready' && state.address && state.peerId) {
-      return {
-        text: startedText(spec, { ...state, policy: readPolicy(dir) }, { address: state.address, ref: state.peerId, transcript: transcriptFile(dir) }),
-      };
-    }
-    const spawnError = launched.spawnError();
-    if (spawnError) {
-      removeCleanWorktree(spec);
-      return failed(`Not started: could not run the agent host (${spawnError}).`);
-    }
-    if (child.exitCode !== null && !hostAlive(readState(dir))) break;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+  const ready = await awaitHost(dir, child, launched.spawnError);
+  if ('error' in ready) {
+    removeCleanWorktree(spec);
+    return failed(`Not started: ${agentLabel(spec.harness)} ${ready.error}.`.replace(/\.\.$/, '.'));
   }
-  try {
-    if (child.pid) process.kill(child.pid, 'SIGTERM');
-  } catch {
-    // already gone
-  }
-  // A host killed before it was ready never reaches its own cleanup.
-  for (let i = 0; i < 20 && child.exitCode === null && child.pid && isAlive(child.pid); i++) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  removeCleanWorktree(spec);
-  return failed(`Not started: ${agentLabel(harness)} did not get ready within ${Math.round(startWaitMs() / 1000)}s. See ${path.join(dir, 'host.log')}.`);
+  const { state } = ready;
+  return {
+    text: startedText(spec, { ...state, policy: readPolicy(dir) }, { address: state.address!, ref: state.peerId!, transcript: transcriptFile(dir) }),
+  };
 }
 
 /** The agent `name` names among those this session started: its address, ref, or name. */

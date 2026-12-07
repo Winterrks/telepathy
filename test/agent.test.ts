@@ -227,19 +227,57 @@ describe('start_agent', () => {
     }
   });
 
-  test('a harness that exits on its own is reported to the parent, and a later send says why it is gone', async () => {
+  test('a harness that exits on its own is reported to the parent, and a later send resumes it in its saved conversation', async () => {
     const client = await connectServer(sb, 'qwen', parent.pid, ROOT, undefined, env({ FAKE_ACP_EXIT_ON_PROMPT: '3' }));
+    const stateFile = path.join(sb.home, 'agents', 'opencode-crash-early', 'state.json');
+    const transcript = path.join(sb.home, 'agents', 'opencode-crash-early', 'transcript.md');
+    let sessionId: string;
     try {
       const started = toolText(await client.callTool({ name: 'start_agent', arguments: { harness: 'opencode', description: 'Crash early', prompt: 'Do it.' } }));
       assert.match(started, /^Started opencode:crash-early /);
+      assert.match(started, /send_message to it resumes it in its saved conversation/);
       const report = await waitFor(() => results().find((m) => m.kind === 'agent-result' && m.from.address === 'opencode:crash-early'), 20_000);
-      assert.match(report.body, /^opencode:crash-early stopped: its OpenCode process exited with code 3\. Its transcript: /);
-      await waitFor(() => JSON.parse(fs.readFileSync(path.join(sb.home, 'agents', 'opencode-crash-early', 'state.json'), 'utf8')).status === 'stopped', 20_000);
-      const sent = await client.callTool({ name: 'send_message', arguments: { to: 'opencode:crash-early', message: 'Still there?' } });
-      assert.equal(sent.isError, true);
-      assert.match(toolText(sent), /^opencode:crash-early is an agent this session started, and it stopped at \S+: its OpenCode process exited with code 3\. Its transcript: .+ Start a new agent/);
+      assert.match(report.body, /^opencode:crash-early stopped: its OpenCode process exited with code 3\. Its transcript: .+ A message to it with telepathy's send_message resumes it/);
+      await waitFor(() => JSON.parse(fs.readFileSync(stateFile, 'utf8')).status === 'stopped', 20_000);
+      sessionId = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessionId;
+      assert.ok(sessionId);
     } finally {
       await client.close();
+    }
+
+    // The same session, now with a harness that doesn't crash: the send resumes the agent and is delivered.
+    const again = await connectServer(sb, 'qwen', parent.pid, ROOT, undefined, env());
+    try {
+      const sent = toolText(await again.callTool({ name: 'send_message', arguments: { to: 'opencode:crash-early', message: 'Still there?' } }));
+      assert.match(
+        sent,
+        /^Resumed opencode:crash-early in its saved OpenCode conversation \(it had stopped at \S+: its OpenCode process exited with code 3\)\.\nMessage delivered to opencode:crash-early/,
+      );
+      assert.equal(calls('session/load').at(-1).params.sessionId, sessionId);
+      const prompts = calls('session/prompt').map((c) => c.params.prompt[0].text as string);
+      assert.equal(prompts.filter((text) => text.includes('Do it.')).length, 1, 'the original task is not sent again');
+      assert.match(prompts.at(-1)!, /Still there\?/);
+      const resumed = await waitFor(() => results().find((m) => m.kind === 'agent-result' && m.from.address === 'opencode:crash-early' && m.body.startsWith('Final report')), 20_000);
+      assert.equal(resumed.body, 'Final report 1: all 12 auth tests pass.', 'the replayed conversation is not part of the report');
+      const text = fs.readFileSync(transcript, 'utf8');
+      assert.match(text, /\n# Resumed by a message from qwen:\S+ \[qwen-boss\]/);
+      assert.doesNotMatch(text, /Replayed from the saved session/);
+      assert.match(toolText(await again.callTool({ name: 'stop_agent', arguments: { name: 'opencode:crash-early' } })), /^Stopped opencode:crash-early\./);
+    } finally {
+      await again.close();
+    }
+
+    // A harness that can't load it: the send fails and says so, rather than going on in a session that remembers nothing.
+    const noLoad = await connectServer(sb, 'qwen', parent.pid, ROOT, undefined, env({ FAKE_ACP_LOAD_FAIL: '1' }));
+    try {
+      const prompts = calls('session/prompt').length;
+      const sent = await noLoad.callTool({ name: 'send_message', arguments: { to: 'opencode:crash-early', message: 'And now?' } });
+      assert.equal(sent.isError, true);
+      assert.match(toolText(sent), /^Not delivered: opencode:crash-early has stopped, and resuming it failed: OpenCode could not load its saved conversation \(session \S+\)\. Its transcript: .+ Start a new agent with start_agent to go on\.$/);
+      assert.equal(calls('session/prompt').length, prompts);
+      assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).status, 'failed');
+    } finally {
+      await noLoad.close();
     }
   });
 
@@ -256,6 +294,8 @@ describe('start_agent', () => {
       const request = /request "([^"]+)"/.exec(ask.body)![1];
       assert.match(ask.body, /^kimi:tidy-logs asks for permission: shell/);
       assert.match(ask.body, /\(with always true, "ls" won't be asked about again\)/);
+      const row = async () => toolText(await client.callTool({ name: 'list_peers', arguments: {} })).split('\n').find((l) => l.includes('kimi:tidy-logs')) ?? '';
+      assert.match(await row(), /waiting on a permission prompt/, 'listed as waiting while its request is with the parent');
       const wrong = await client.callTool({ name: 'answer_permission', arguments: { agent: 'kimi:tidy-logs', request: 'p-nope', allow: true } });
       assert.equal(wrong.isError, true);
       assert.equal(
@@ -264,6 +304,7 @@ describe('start_agent', () => {
       );
       const done = await waitFor(() => results().find((m) => m.kind === 'agent-result' && m.from.address === 'kimi:tidy-logs'), 20_000);
       assert.match(done.body, /^Final report 1: /);
+      assert.doesNotMatch(await row(), /waiting on a permission prompt/);
 
       // The same command again goes ahead without asking.
       await client.callTool({ name: 'send_message', arguments: { to: 'kimi:tidy-logs', message: 'Again, please.' } });

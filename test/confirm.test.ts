@@ -72,6 +72,22 @@ describe('transcript confirmation', () => {
     return { from, to };
   };
 
+  test('a Claude session that moved out of the folder it started in is confirmed from its transcript', () => {
+    const proc = fakeAgent();
+    agents.push(proc);
+    const projects = path.join(sb.env.CLAUDE_CONFIG_DIR, 'projects');
+    for (let i = 0; i < 100; i++) fs.mkdirSync(path.join(projects, `-a-other-${String(i).padStart(3, '0')}`), { recursive: true });
+    const started = path.join(projects, '-z-started-here');
+    fs.mkdirSync(started, { recursive: true });
+    registerPresence('claude', proc.pid, { cwd: '/z/started/here' }, 'claude-moved');
+    registerSession('claude', proc.pid, { sessionId: 'moved', cwd: '/z/started/here/sub', source: 'hook' });
+    const peer = readPeer('claude-moved');
+    assert.ok(peer);
+    const marker = messageMarker('m-00000000c-abcdef');
+    fs.writeFileSync(path.join(started, 'moved.jsonl'), JSON.stringify({ type: 'user', text: marker }) + '\n');
+    assert.equal(transcriptHasMarker(peer, marker), true);
+  });
+
   test('the default wait is 100s plus 10s, under Claude\'s background move', () => {
     delete process.env.TELEPATHY_CONFIRM_ABORT_MS;
     delete process.env.TELEPATHY_CONFIRM_GRACE_MS;

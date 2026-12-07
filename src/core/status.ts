@@ -142,7 +142,13 @@ function codexStatus(peer: Peer): StatusInfo | undefined {
 
 export function peerStatus(peer: Peer): StatusInfo | undefined {
   if (peer.agent === 'claude') return claudeStatus(peer.pid);
-  if (peer.agent === 'codex') return codexStatus(peer);
+  if (peer.agent === 'codex') {
+    // A start_agent subagent's host writes busy, waiting and idle as its turns go. That beats reading the end of a
+    // rollout log, whose last turn event can be further back than the tail read in a long turn.
+    const hosted = readJson<{ parent?: unknown }>(path.join(peerDir(peer.id), 'hosted.json'));
+    const own = typeof hosted?.parent === 'string' ? recorded(peer.id) : undefined;
+    return own ?? codexStatus(peer);
+  }
   const info = recorded(peer.id);
   return info && { ...info, fromHooks: statusFromHooks(peer.agent) };
 }

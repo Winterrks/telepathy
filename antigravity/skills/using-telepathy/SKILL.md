@@ -30,7 +30,8 @@ message each other.
 - **Subagents:** `start_agent` starts another coding agent (Codex, Claude Code, OpenCode, Copilot…) to do a
   self-contained task. It returns at once; each time that agent's turn ends, its final message arrives as a message
   with `kind="agent-result"` and its transcript path. Don't wait or poll. Continue it with `send_message`, and
-  `stop_agent` it when you're done. A `kind="permission"` message is it asking for permission: ask your user, then
+  `stop_agent` it when you're done. If it has stopped (`stop_agent`, a crash, your session restarting),
+  `send_message` to it resumes it in its saved conversation: don't start a new one to go on. A `kind="permission"` message is it asking for permission: ask your user, then
   `answer_permission`. Never answer one on your own. Agents run in auto mode: their harness's own, or for one with
   none (Cursor, OpenCode, Kilo) telepathy's, where a reviewer session approves routine requests. To be asked less,
   do what your user agreed to: `permissions` on `start_agent` sets an allow list of command prefixes;

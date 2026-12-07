@@ -122,6 +122,45 @@ describe('start_agent as an MCP task (Claude Code)', () => {
     }
   });
 
+  test('a send_message to a stopped agent resumes it, and its turn is a task; SendMessage to it points to send_message', async () => {
+    const session = claudeConnection(env());
+    try {
+      await session.request('server/discover');
+      await session.call('start_agent', { harness: 'opencode', description: 'Comes back', prompt: 'Part 1.' });
+      assert.equal((await session.settle('opencode:comes-back')).status, 'completed');
+      await session.call('stop_agent', { name: 'opencode:comes-back' });
+      assert.equal(state('opencode:comes-back').status, 'stopped');
+
+      const nativeSend = spawnSync(process.execPath, [path.join(DIST, 'hook.mjs'), '--agent', 'claude', 'send-message'], {
+        input: JSON.stringify({ session_id: 'boss', cwd: ROOT, tool_name: 'SendMessage', tool_input: { to: 'opencode:comes-back', message: 'hi' } }),
+        env: env(),
+        encoding: 'utf8',
+      });
+      const out = JSON.parse(nativeSend.stdout).hookSpecificOutput;
+      assert.equal(out.permissionDecision, 'deny');
+      assert.match(
+        out.permissionDecisionReason,
+        /^Not sent: opencode:comes-back is an agent you started with start_agent, and it has stopped\. Call telepathy's send_message tool \(to: "opencode:comes-back"\): it resumes it in its saved conversation and delivers the message\.$/,
+      );
+      assert.equal(state('opencode:comes-back').status, 'stopped', 'the hook resumes nothing');
+
+      const resumed = await session.call('send_message', { to: 'opencode:comes-back', message: 'Now part 2.' });
+      assert.equal(resumed.result?.resultType, 'task');
+      assert.equal(resumed.result?.taskId, 'opencode:comes-back#2');
+      assert.match(
+        resumed.result?._meta?.['com.anthropic/agent-task']?.modelImmediateResponse,
+        /^Resumed opencode:comes-back in its saved OpenCode conversation \(it had stopped at \S+: it was stopped \(stop_agent, or a signal\)\)\.$/,
+      );
+      const done = await session.settle('opencode:comes-back#2');
+      assert.equal(done.status, 'completed');
+      assert.match(done.result.content[0].text, /^Final report 1: /);
+      assert.deepEqual(messages().filter((m) => m.from?.address === 'opencode:comes-back'), [], 'the report went to the task');
+      await session.call('stop_agent', { name: 'opencode:comes-back' });
+    } finally {
+      await session.close();
+    }
+  });
+
   test('a plugin reload keeps the agent and its task; the session ending stops it', async () => {
     const owner = fakeAgent();
     runHook(sb, 'claude', owner.pid, 'session-start', { session_id: 'owner', cwd: ROOT });

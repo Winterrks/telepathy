@@ -725,6 +725,21 @@ describe('telepathy plugin', () => {
       runHook(sb, 'codex', codexAgent.pid, 'inbox', { session_id: 'thread-p', hook_event_name: 'PostToolUse' }, 'PostToolUse');
       fs.appendFileSync(rollout, line('task_complete', Date.now() + 6000));
       assert.match(rowFor(claudeAgent.pid, 'thread-p'), /  ·  interactive  ·  idle  ·  /);
+
+      // A start_agent subagent: Codex's own auto review answers what this hook announces, so it is not listed as waiting.
+      const hosted = path.join(sb.home, 'peers', 'codex-thread-p', 'hosted.json');
+      fs.writeFileSync(hosted, JSON.stringify({ pid: process.pid, parent: 'claude:sdk' }));
+      try {
+        const status = path.join(sb.home, 'peers', 'codex-thread-p', 'status.json');
+        fs.rmSync(status, { force: true });
+        runHook(sb, 'codex', codexAgent.pid, 'status', { session_id: 'thread-p', tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, 'waiting');
+        assert.equal(fs.existsSync(status) && JSON.parse(fs.readFileSync(status, 'utf8')).status, false);
+        // Its host's own status is what the listing shows, whatever the end of the rollout log says (here: idle).
+        fs.writeFileSync(status, JSON.stringify({ status: 'busy', at: new Date().toISOString() }));
+        assert.match(rowFor(claudeAgent.pid, 'thread-p'), /  ·  interactive  ·  busy  ·  /);
+      } finally {
+        fs.rmSync(hosted, { force: true });
+      }
     });
 
     test('hook-only agents: idle at start, busy from a prompt or tool call, waiting on a permission notification, idle at turn end', () => {

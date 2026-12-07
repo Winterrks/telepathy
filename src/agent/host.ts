@@ -128,7 +128,11 @@ export async function runAgent(dir: string): Promise<number> {
   // The last unbroken run of agent text in a turn is its final message. A tool call or a thought ends a run.
   let segment = '';
   let segmentOpen = false;
+  /** Resuming: the harness replays the saved conversation while it loads, which is neither transcript nor report. */
+  const resuming = spec.resume?.sessionId;
+  let replaying = !!resuming;
   const onSessionUpdate = (params: unknown) => {
+    if (replaying) return;
     const update = (((params ?? {}) as { update?: unknown }).update ?? params) as {
       sessionUpdate?: string;
       content?: { type?: string; text?: string };
@@ -310,6 +314,8 @@ export async function runAgent(dir: string): Promise<number> {
       ...(prefixes.length ? { prefixes } : {}),
     });
     write(`\n\n- permission requested: ${what} (asked ${spec.parent.address}, request ${id})`);
+    // Listed as waiting while the request is with the parent, and only then.
+    if (peerId) writeStatus(peerId, 'waiting');
     let undeliverable = false;
     const minutes = Math.round(permissionWaitMs() / 60_000);
     const listed = prefixes.map((p) => `"${p}"`).join(', ');
@@ -335,17 +341,21 @@ export async function runAgent(dir: string): Promise<number> {
       const answer = readJson<PermissionAnswer>(permissionAnswerFile(dir, id));
       if (answer) {
         write(`\n  - ${answer.allow ? 'allowed' : 'denied'} by ${spec.parent.address}`);
+        if (peerId && !stopping) writeStatus(peerId, 'busy');
         return answer.allow === true;
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
     write(`\n  - denied: ${undeliverable ? 'the request could not be delivered' : 'no answer in time'}`);
+    if (peerId && !stopping) writeStatus(peerId, 'busy');
     return false;
   };
 
   write(
-    `# ${label} agent: ${spec.description}\n\nStarted by ${spec.parent.address} [${spec.parent.id}] at ${new Date().toISOString()}, ` +
-      `in ${spec.cwd}.\n`,
+    resuming
+      ? `\n\n# Resumed by a message from ${spec.parent.address} [${spec.parent.id}] at ${new Date().toISOString()}, in ${spec.cwd}\n`
+      : `# ${label} agent: ${spec.description}\n\nStarted by ${spec.parent.address} [${spec.parent.id}] at ${new Date().toISOString()}, ` +
+          `in ${spec.cwd}.\n`,
   );
 
   let session: AcpSession;
@@ -365,6 +375,7 @@ export async function runAgent(dir: string): Promise<number> {
       stream: () => {},
       trace: (line) => log.write(line),
       onSessionUpdate,
+      ...(resuming ? { resumeSessionId: resuming } : {}),
       onTurnEnd,
       askPermission,
       onTurnSettled: () => {
@@ -378,6 +389,16 @@ export async function runAgent(dir: string): Promise<number> {
   } catch (err) {
     out.end();
     return fail(explainStartError(spec.harness, bin, (err as Error).message));
+  }
+  replaying = false;
+  segment = '';
+  segmentOpen = false;
+  if (resuming && !session.resumed) {
+    // A new session would be an agent that remembers nothing of its task: say so rather than go on in one.
+    session.close();
+    write(`\n\n— not resumed: ${label} could not load session ${resuming}\n`);
+    out.end();
+    return fail(`could not load its saved conversation (session ${resuming})`);
   }
 
   try {
@@ -453,9 +474,12 @@ export async function runAgent(dir: string): Promise<number> {
       `${spec.parent.address} may send you follow-ups.)`,
     sentAt: new Date().toISOString(),
   };
-  const taskText = formatAsUserTurn(task);
-  write(`\n\n## Task from ${spec.parent.address} · ${now()}\n\n${taskText}`);
-  void submit(taskText);
+  // A resumed agent already has its task; the message that resumed it comes through the inbox like any other.
+  if (!resuming) {
+    const taskText = formatAsUserTurn(task);
+    write(`\n\n## Task from ${spec.parent.address} · ${now()}\n\n${taskText}`);
+    void submit(taskText);
+  }
 
   // The parent session has ended (not just its MCP server, which a plugin reload restarts): stop with it. A parent
   // on another device is looked for in that device's listing; while the device is out of reach, nobody can tell,
@@ -495,7 +519,7 @@ export async function runAgent(dir: string): Promise<number> {
     // The harness ended on its own (a crash, a sign-out): the parent hears it instead of finding the agent gone.
     stopReason = `its ${agentLabel(spec.harness)} process exited${code ? ` with code ${code}` : ''}`;
     write(`\n\n— stopped: ${stopReason}\n`);
-    const body = `${self?.address ?? spec.slug} stopped: ${stopReason}. Its transcript: ${transcriptFile(dir)}. Start a new agent to go on.`;
+    const body = `${self?.address ?? spec.slug} stopped: ${stopReason}. Its transcript: ${transcriptFile(dir)}. A message to it with telepathy's send_message resumes it in its saved conversation.`;
     if (!(await offerToTask({ kind: 'result', body, failed: true }))) await tellParent(body, 'agent-result');
   }
   stopping = true;

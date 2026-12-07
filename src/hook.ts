@@ -10,7 +10,7 @@ import { sendMessage } from './core/deliver.ts';
 import { unrefWakeTimers } from './core/wake.ts';
 import { guideText } from './core/guide.ts';
 import { listAgentsRow } from './core/listing.ts';
-import { claimInbox, formatForContext } from './core/messages.ts';
+import { claimInbox, formatForContext, hostedParent } from './core/messages.ts';
 import { isRemoteAddress, remoteListings } from './bridge/remote.ts';
 import { noteTag } from './core/tags.ts';
 import { peerDir, readJson, writeJsonAtomic } from './core/paths.ts';
@@ -406,7 +406,11 @@ function turnEnd(agent: Agent, agentPid: number, input: HookInput): void {
 function waiting(agent: Agent, agentPid: number, input: HookInput): void {
   const type = input.notification_type;
   if (typeof type === 'string' && type !== 'ToolPermission') return;
-  writeStatus(idOf(agent, agentPid, input), 'waiting');
+  const id = idOf(agent, agentPid, input);
+  // A start_agent subagent's prompts are its host's: Codex fires this hook before its own auto review, which usually
+  // decides alone. The host marks it waiting only while a request is with its parent.
+  if (hostedParent(id)) return;
+  writeStatus(id, 'waiting');
 }
 
 /** What each harness calls its own listing and send tools, and which sessions that listing already shows. */
@@ -512,12 +516,17 @@ async function interceptSendMessage(agent: Agent, agentPid: number, input: HookI
   const self = boundSelf(agent, agentPid, input);
   if (agent === 'claude') {
     const local = findChild(self, to);
-    const localAddr = !('error' in local) && hostAlive(readState(local.dir)) ? agentAddress(local) : undefined;
+    const mine = !('error' in local) && local.spec.parent.id === self.id ? local : undefined;
+    const running = !!mine && hostAlive(readState(mine.dir));
+    // A stopped one too: telepathy's send_message resumes it, which this hook can't wait for.
+    const localAddr = mine && (running || readState(mine.dir)?.sessionId) ? agentAddress(mine) : undefined;
     const remote = !localAddr ? findRemoteChild(self, to) : undefined;
     const childAddr = localAddr ?? (remote ? childAddress(remote) : undefined);
     if (childAddr) {
       denyTool(
-        `Not sent: ${childAddr} is an agent you started with start_agent. Call telepathy's send_message tool (to: "${childAddr}") so its turn runs as a background task.`,
+        localAddr && !running
+          ? `Not sent: ${childAddr} is an agent you started with start_agent, and it has stopped. Call telepathy's send_message tool (to: "${childAddr}"): it resumes it in its saved conversation and delivers the message.`
+          : `Not sent: ${childAddr} is an agent you started with start_agent. Call telepathy's send_message tool (to: "${childAddr}") so its turn runs as a background task.`,
       );
       return;
     }

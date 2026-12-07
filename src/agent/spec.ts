@@ -30,6 +30,11 @@ export interface AgentSpec {
   remote?: { device: string; parentId: string };
   /** The parent's own process, for a parent on this device: while it runs, the parent is there, whatever the registry says. */
   parentProcess?: { pid: number; procStart?: string };
+  /**
+   * A send resumed it after it stopped: the host loads this harness session instead of starting one, and has no
+   * task to send. Kept after a failed resume, so a later send can try again.
+   */
+  resume?: { sessionId: string; at: string };
   createdAt: string;
 }
 
@@ -122,7 +127,11 @@ export function stoppedChildNote(parentId: string, name: string): string | undef
   const address = entry.state?.address ?? `${entry.spec.harness}:${entry.spec.slug}`;
   const when = entry.state?.stoppedAt ? ` at ${entry.state.stoppedAt}` : '';
   const why = entry.state?.stopReason ? `: ${entry.state.stopReason}` : '';
-  return `${address} is an agent this session started, and it stopped${when}${why}. Its transcript: ${transcriptFile(entry.dir)}. Start a new agent with start_agent to go on.`;
+  const next =
+    (entry.state?.sessionId ?? entry.spec.resume?.sessionId) && !entry.spec.remote
+      ? "telepathy's send_message to it resumes it in its saved conversation."
+      : 'Start a new agent with start_agent to go on.';
+  return `${address} is an agent this session started, and it stopped${when}${why}. Its transcript: ${transcriptFile(entry.dir)}. ${next}`;
 }
 
 /** Agents `parentId` started whose host is still running. */

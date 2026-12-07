@@ -1901,7 +1901,7 @@ function claudeTranscript(peer, marker) {
     files.add(path11.join(projects, process.env.CLAUDE_CODE_PROJECT_DIR_NAME, name));
   }
   try {
-    for (const dir of fs11.readdirSync(projects).slice(0, 80)) {
+    for (const dir of fs11.readdirSync(projects)) {
       files.add(path11.join(projects, dir, name));
     }
   } catch {
@@ -2291,7 +2291,11 @@ function codexStatus(peer) {
 }
 function peerStatus(peer) {
   if (peer.agent === "claude") return claudeStatus(peer.pid);
-  if (peer.agent === "codex") return codexStatus(peer);
+  if (peer.agent === "codex") {
+    const hosted = readJson(path13.join(peerDir(peer.id), "hosted.json"));
+    const own = typeof hosted?.parent === "string" ? recorded(peer.id) : void 0;
+    return own ?? codexStatus(peer);
+  }
   const info = recorded(peer.id);
   return info && { ...info, fromHooks: statusFromHooks(peer.agent) };
 }
@@ -2350,7 +2354,8 @@ function stoppedChildNote(parentId, name) {
   const address = entry.state?.address ?? `${entry.spec.harness}:${entry.spec.slug}`;
   const when = entry.state?.stoppedAt ? ` at ${entry.state.stoppedAt}` : "";
   const why = entry.state?.stopReason ? `: ${entry.state.stopReason}` : "";
-  return `${address} is an agent this session started, and it stopped${when}${why}. Its transcript: ${transcriptFile(entry.dir)}. Start a new agent with start_agent to go on.`;
+  const next = (entry.state?.sessionId ?? entry.spec.resume?.sessionId) && !entry.spec.remote ? "telepathy's send_message to it resumes it in its saved conversation." : "Start a new agent with start_agent to go on.";
+  return `${address} is an agent this session started, and it stopped${when}${why}. Its transcript: ${transcriptFile(entry.dir)}. ${next}`;
 }
 
 // src/core/deliver.ts

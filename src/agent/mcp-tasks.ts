@@ -19,7 +19,7 @@ import {
   readState,
   transcriptFile,
 } from './spec.ts';
-import { agentAddress, findChild, launchAgent, parentOf, rememberPrefixes, type StartArgs, startWaitMs, stopAgentEntry } from './tools.ts';
+import { agentAddress, findChild, launchAgent, parentOf, rememberPrefixes, resumeStoppedAgent, type StartArgs, startWaitMs, stopAgentEntry } from './tools.ts';
 
 /**
  * The server half of start_agent as an MCP task (see src/agent/task.ts): the tasks this server answered tool calls
@@ -303,9 +303,13 @@ export async function startAgentTask(self: Peer, args: StartArgs & { device?: st
  * such an agent, so the caller sends it the ordinary way.
  */
 export async function continueAgentTask(self: Peer, to: string, message: string, procStart: string | undefined): Promise<Answer | undefined> {
-  const opened = remoteTarget(to) ? await openRemoteFollowUp(self, to) : openLocalFollowUp(self, to, procStart);
+  // A stopped agent of this session is resumed first, so its turn is a task like any follow-up's.
+  const resumed = remoteTarget(to) ? undefined : await resumeStoppedAgent(self, to);
+  if (resumed && 'error' in resumed) return { text: resumed.error, isError: true };
+  const opened = remoteTarget(to) ? await openRemoteFollowUp(self, to) : openLocalFollowUp(self, resumed?.address ?? to, procStart);
   if (!opened) return undefined;
   const { task, address } = opened;
+  if (resumed) task.note = resumed.note;
   const sent = await sendMessage(self, address, message);
   if (!sent.ok) {
     tasks.delete(task.taskId);

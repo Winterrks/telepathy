@@ -29,13 +29,22 @@ start_agent(harness: "codex", description: "Review auth changes", prompt: "Revie
 - **Permissions:** a request the harness's auto mode still makes, or one telepathy's reviewer leaves to the parent,
   goes to the parent as a `kind="permission"` message. The parent asks its user and calls `answer_permission`. No
   answer within 10 minutes is a denial. To be asked less, see [Fewer permission requests](#fewer-permission-requests).
+  Listings show it as waiting on a permission prompt only while such a request is with the parent; a check its
+  harness's auto mode makes on its own (Codex's automatic review fires its permission hook too) is not one.
 - **Isolation:** `isolation: "worktree"` gives it a git worktree and a `telepathy/<name>` branch under
   `~/.telepathy/worktrees`. At stop, an unchanged worktree is removed with its branch; a changed one is kept.
 - **Lifetime:** until `stop_agent`, or until the session that started it ends: within 15 seconds for a Claude Code
   session, like its own subagents, and 10 minutes for other agents. A restart of the session's MCP server (a plugin
   reload) is not the session ending, and neither is a moment the session is missing from telepathy's registry while
   Claude Code's own process still runs. When the harness exits on its own (a crash, a sign-out), the parent gets a
-  report saying so. A `send_message` to an agent that has stopped says when and why it stopped, with its transcript.
+  report saying so.
+- **Resuming:** a `send_message` to an agent this session started that has stopped, for any of those reasons,
+  resumes it. Its host starts again on the same folder, worktree and settings, loads the harness's saved
+  conversation (ACP `session/load`), and delivers the message; the original task is not sent again. The reply says it
+  was resumed and why it had stopped. A harness that can't load the conversation, or a folder that is gone, fails the
+  send with that reason and the transcript, rather than going on in a session that remembers nothing. Claude's
+  built-in `SendMessage` to a stopped agent is pointed to telepathy's `send_message`. An agent on another device is
+  not resumed yet: a send to it says it is gone.
 - **Harnesses:** every one with an ACP mode (see `telepathy run --list`). Claude Code and Codex need their ACP adapters.
   A harness that needs a sign-in it cannot do itself (`kimi login`, `grok login`) fails to start with that reason.
 
@@ -89,7 +98,7 @@ start_agent(harness: "opencode", description: "Build bridge API", prompt: "Add t
   harness's own plan or usage notice (Cursor's "Upgrade your plan to continue").
 - **Follow-ups:** `send_message` to an idle agent returns a task the same way (`opencode:build-bridge-api#2`), whose
   result is its next report. A `send_message` while a task already follows the running turn steers that turn without
-  opening a second competing task. Calling Claude's built-in `SendMessage` on an agent started with `start_agent` is
+  opening a second competing task. A `send_message` that resumes a stopped agent returns a task too. Calling Claude's built-in `SendMessage` on an agent started with `start_agent` is
   stopped with a pointer to telepathy's `send_message` so follow-ups run as background tasks.
 - **Stopping:** `TaskStop`, or `x` in `/tasks`, cancels the task, and that stops the agent. Ending the session stops
   every agent it started, working or idle, like Claude's own agents. `/reload-plugins` doesn't: the restarted server

@@ -2355,7 +2355,7 @@ function claudeTranscript(peer, marker) {
     files.add(path13.join(projects, process.env.CLAUDE_CODE_PROJECT_DIR_NAME, name));
   }
   try {
-    for (const dir of fs11.readdirSync(projects).slice(0, 80)) {
+    for (const dir of fs11.readdirSync(projects)) {
       files.add(path13.join(projects, dir, name));
     }
   } catch {
@@ -3596,7 +3596,11 @@ function codexStatus(peer) {
 }
 function peerStatus(peer) {
   if (peer.agent === "claude") return claudeStatus(peer.pid);
-  if (peer.agent === "codex") return codexStatus(peer);
+  if (peer.agent === "codex") {
+    const hosted = readJson(path17.join(peerDir(peer.id), "hosted.json"));
+    const own = typeof hosted?.parent === "string" ? recorded(peer.id) : void 0;
+    return own ?? codexStatus(peer);
+  }
   const info = recorded(peer.id);
   return info && { ...info, fromHooks: statusFromHooks(peer.agent) };
 }
@@ -4947,7 +4951,10 @@ async function runAgent(dir) {
   const notes = [];
   let segment = "";
   let segmentOpen = false;
+  const resuming = spec.resume?.sessionId;
+  let replaying = !!resuming;
   const onSessionUpdate = (params) => {
+    if (replaying) return;
     const update = (params ?? {}).update ?? params;
     if (update.sessionUpdate === "agent_message_chunk") {
       const text = update.content?.type === "text" || typeof update.content?.text === "string" ? update.content?.text ?? "" : "";
@@ -5121,6 +5128,7 @@ ${rawFinal}`;
     write(`
 
 - permission requested: ${what} (asked ${spec.parent.address}, request ${id})`);
+    if (peerId2) writeStatus(peerId2, "waiting");
     let undeliverable = false;
     const minutes = Math.round(permissionWaitMs() / 6e4);
     const listed = prefixes.map((p) => `"${p}"`).join(", ");
@@ -5144,16 +5152,21 @@ ${reviewed.trim()}` : ""}`,
       if (answer) {
         write(`
   - ${answer.allow ? "allowed" : "denied"} by ${spec.parent.address}`);
+        if (peerId2 && !stopping) writeStatus(peerId2, "busy");
         return answer.allow === true;
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
     write(`
   - denied: ${undeliverable ? "the request could not be delivered" : "no answer in time"}`);
+    if (peerId2 && !stopping) writeStatus(peerId2, "busy");
     return false;
   };
   write(
-    `# ${label} agent: ${spec.description}
+    resuming ? `
+
+# Resumed by a message from ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new Date()).toISOString()}, in ${spec.cwd}
+` : `# ${label} agent: ${spec.description}
 
 Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new Date()).toISOString()}, in ${spec.cwd}.
 `
@@ -5177,6 +5190,7 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
       },
       trace: (line) => log.write(line),
       onSessionUpdate,
+      ...resuming ? { resumeSessionId: resuming } : {},
       onTurnEnd,
       askPermission,
       onTurnSettled: () => {
@@ -5190,6 +5204,18 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
   } catch (err) {
     out.end();
     return fail(explainStartError(spec.harness, bin, err.message));
+  }
+  replaying = false;
+  segment = "";
+  segmentOpen = false;
+  if (resuming && !session.resumed) {
+    session.close();
+    write(`
+
+\u2014 not resumed: ${label} could not load session ${resuming}
+`);
+    out.end();
+    return fail(`could not load its saved conversation (session ${resuming})`);
   }
   try {
     const applied = await applySettings(session.request, session.sessionId, session.created, { model: spec.model, effort: spec.effort });
@@ -5257,13 +5283,15 @@ ${text}`), claim)
 (You are an agent ${spec.parent.address} started with telepathy's start_agent for this task: ${spec.description}. Work on it on your own. When you are done, end your turn with your final report as your last message: telepathy delivers that message to ${spec.parent.address} with your transcript, so don't also send it with send_message. ${spec.parent.address} may send you follow-ups.)`,
     sentAt: (/* @__PURE__ */ new Date()).toISOString()
   };
-  const taskText = formatAsUserTurn(task);
-  write(`
+  if (!resuming) {
+    const taskText = formatAsUserTurn(task);
+    write(`
 
 ## Task from ${spec.parent.address} \xB7 ${now()}
 
 ${taskText}`);
-  void submit(taskText);
+    void submit(taskText);
+  }
   let goneSince;
   let stopReason;
   const orphan = orphanMs(spec.parent.agent);
@@ -5300,7 +5328,7 @@ ${taskText}`);
 
 \u2014 stopped: ${stopReason}
 `);
-    const body = `${self?.address ?? spec.slug} stopped: ${stopReason}. Its transcript: ${transcriptFile(dir)}. Start a new agent to go on.`;
+    const body = `${self?.address ?? spec.slug} stopped: ${stopReason}. Its transcript: ${transcriptFile(dir)}. A message to it with telepathy's send_message resumes it in its saved conversation.`;
     if (!await offerToTask({ kind: "result", body, failed: true })) await tellParent(body, "agent-result");
   }
   stopping = true;

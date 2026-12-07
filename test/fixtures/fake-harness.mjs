@@ -275,30 +275,25 @@ if (args[0] === '--version') {
         }
       }
       if (msg.method === 'session/load') {
+        log({ event: 'load', sessionId: msg.params?.sessionId, cwd: msg.params?.cwd });
         if (process.env.FAKE_ACP_LOAD_FAIL === '1') {
           send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'session not found' } });
+        } else if (process.env.FAKE_ACP_AGENT === '1') {
+          // codex-acp replays the saved conversation as updates, then answers with its settings and no session id.
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId: msg.params?.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed from the saved session.' } } },
+          });
+          send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: agentConfigOptions() } });
         } else {
           send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params?.sessionId || 'sess-acp' } });
         }
       } else if (process.env.FAKE_ACP_AGENT === '1') {
-        // Config options the way current agents report them. FAKE_ACP_NO_AUTO leaves out an auto mode.
-        const modes = process.env.FAKE_ACP_NO_AUTO === '1' ? ['build', 'plan'] : ['default', 'plan', 'auto', 'yolo'];
         send({
           jsonrpc: '2.0',
           id: msg.id,
-          result: {
-            sessionId: process.env.FAKE_ACP_SESSION_ID || `sess-${process.pid}`,
-            configOptions: [
-              { id: 'mode', category: 'mode', currentValue: modes[0], options: modes.map((value) => ({ value, name: value })) },
-              {
-                id: 'model',
-                category: 'model',
-                currentValue: 'openai/gpt-5.4',
-                options: ['openai/gpt-5.4', 'openai/gpt-5.5', 'anthropic/claude-opus-5-5'].map((value) => ({ value, name: value })),
-              },
-              { id: 'effort', category: 'thought_level', currentValue: 'default', options: ['low', 'high', 'max'].map((value) => ({ value })) },
-            ],
-          },
+          result: { sessionId: process.env.FAKE_ACP_SESSION_ID || `sess-${process.pid}`, configOptions: agentConfigOptions() },
         });
       } else {
         send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: process.env.FAKE_ACP_SESSION_ID || 'sess-acp' } });
@@ -388,4 +383,19 @@ if (args[0] === '--version') {
 } else {
   const code = process.env.FAKE_EXIT_CODE;
   process.exit(code === undefined ? 0 : Number(code));
+}
+
+/** Config options the way current agents report them. FAKE_ACP_NO_AUTO leaves out an auto mode. */
+function agentConfigOptions() {
+  const modes = process.env.FAKE_ACP_NO_AUTO === '1' ? ['build', 'plan'] : ['default', 'plan', 'auto', 'yolo'];
+  return [
+    { id: 'mode', category: 'mode', currentValue: modes[0], options: modes.map((value) => ({ value, name: value })) },
+    {
+      id: 'model',
+      category: 'model',
+      currentValue: 'openai/gpt-5.4',
+      options: ['openai/gpt-5.4', 'openai/gpt-5.5', 'anthropic/claude-opus-5-5'].map((value) => ({ value, name: value })),
+    },
+    { id: 'effort', category: 'thought_level', currentValue: 'default', options: ['low', 'high', 'max'].map((value) => ({ value })) },
+  ];
 }
