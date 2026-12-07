@@ -65,6 +65,10 @@ message after the turn ends, so it is the fallback when no further tool call hap
 message handed over mid-turn (or read with `read_messages`) is taken back out of Codex's queue, so it doesn't arrive
 twice. Without the PostToolUse hook approved, messages wait for the turn to end.
 
+A Codex started with `start_agent` runs under codex-acp, which takes a message into the running turn at once
+(`_session/steering`). The host counts it delivered when the message is in the thread's rollout, and sends it as the
+next prompt if Codex dropped it. See [Subagents](../subagents.md).
+
 ## An interrupted Codex does not get the queue
 
 After you interrupt a turn (Esc), Codex leaves queued messages paused and does not start them, including after

@@ -8,6 +8,7 @@ import type { Agent } from '../core/agents.ts';
 import { harnessProvidesMcp } from '../cli/launch.ts';
 import { mcpChildEnv } from '../mcp-env.ts';
 import { copilotLogHasMarker } from '../core/confirm.ts';
+import { findRollout } from '../core/codex-activity.ts';
 import { copilotEventsFile, readSession, sessionPeerId } from '../core/peers.ts';
 import { VERSION } from '../core/version.ts';
 import { resolveArgvPath } from '../cli/entry.ts';
@@ -215,6 +216,52 @@ const PROMPT_MARKER = /telepathy-id:(m-[0-9a-z]+-[0-9a-f]+)/;
 function promptMarker(text: string): string | undefined {
   const match = PROMPT_MARKER.exec(text);
   return match ? `telepathy-id:${match[1]}` : undefined;
+}
+
+/** codex-acp's initialize answers `_meta.steering.supported` when it takes `_session/steering`. */
+function advertisesSteering(result: unknown): boolean {
+  const meta = (result as { _meta?: { steering?: { supported?: unknown } } } | undefined)?._meta;
+  return meta?.steering?.supported === true;
+}
+
+/**
+ * Watches what the Codex thread's log gains from now on, so a marker can be looked for without reading a log that
+ * can run to hundreds of megabytes. A new segment of the thread is read from its start.
+ */
+function rolloutWatch(codexHome: string, threadId: string): ((marker: string) => boolean) | undefined {
+  let file = findRollout(codexHome, threadId);
+  if (!file) return undefined;
+  const sizeOf = (f: string) => {
+    try {
+      return fs.statSync(f).size;
+    } catch {
+      return 0;
+    }
+  };
+  let offset = sizeOf(file);
+  let seen = '';
+  return (marker) => {
+    if (seen.includes(marker)) return true;
+    const current = findRollout(codexHome, threadId);
+    if (current && current !== file) {
+      file = current;
+      offset = 0;
+    }
+    const size = sizeOf(file as string);
+    if (size > offset) {
+      const fd = fs.openSync(file as string, 'r');
+      try {
+        const chunk = Buffer.alloc(size - offset);
+        fs.readSync(fd, chunk, 0, chunk.length, offset);
+        offset = size;
+        // Keep a little of the previous read, so a marker split across two reads is still found.
+        seen = seen.slice(-200) + chunk.toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    return seen.includes(marker);
+  };
 }
 
 /**
@@ -590,6 +637,11 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
     options.emit(`session ${sessionId}`);
 
     let tail: Promise<void> = Promise.resolve();
+    // codex-acp takes a message into the running turn (`_session/steering`). Only Codex's own log proves it got
+    // there (a steer can be dropped when the turn ends first), so only Codex is steered.
+    const steering = advertisesSteering(initialized) && options.agent === 'codex';
+    const codexHome = (options.env ?? process.env).CODEX_HOME || path.join(os.homedir(), '.codex');
+    const landing = () => (steering ? rolloutWatch(codexHome, sessionId as string) : undefined);
     session = {
       sessionId,
       child,
@@ -603,6 +655,9 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
         // Callers that only know "still in the inbox" keep the old cancel. The inbox pump passes
         // `withdrawn` so a hook claim is not treated as a recall.
         const recalled = withdrawn ?? (() => !stillPending());
+        // A message this prompt already took out of the inbox (to steer it) is pending until it is withdrawn.
+        let pendingNow = stillPending;
+        let claimNow = claim;
         // Copilot logs the user message in events.jsonl after the first session/update. An update
         // that does not echo this marker is not proof the prompt is in the session.
         const marker = options.agent === 'copilot' ? promptMarker(text) : undefined;
@@ -631,121 +686,174 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
         // While waiting behind a running turn, a hook or in-process plugin (such as OpenCode 2's `steer`) may
         // claim the message mid-turn, or the sender may withdraw it. Release the inbox pump right away instead
         // of holding it until the running turn finishes.
-        queueWatch = setInterval(() => {
-          if (settled) return;
-          if (recalled()) {
-            finish(false);
-          } else if (!stillPending()) {
-            noteStart();
-            finish(false);
-          }
-        }, 25);
-        queueWatch.unref?.();
-        const job = tail.then(async () => {
-          if (queueWatch) {
-            clearInterval(queueWatch);
-            queueWatch = undefined;
-          }
-          activeTurns += 1;
-          cancelledThisTurn = false;
-          const previous = onUpdate;
-          let sent = false;
-          let cancelSent = false;
-          let turnResult: { stopReason?: string; error?: string } | undefined;
-          const cancel = () => {
-            if (cancelSent || !sent || settled) return;
-            cancelSent = true;
-            clearAsk();
-            rpc.notify('session/cancel', { sessionId });
-          };
-          const watch = setInterval(() => {
-            if (settled || !sent) return;
-            if (recalled()) cancel();
-            else if (eventsProven()) finish(true);
-          }, 25);
-          try {
-            if (!stillPending() || recalled()) {
-              if (!recalled() && !stillPending()) noteStart();
+        const enqueue = () => {
+          queueWatch = setInterval(() => {
+            if (settled) return;
+            if (recalled()) {
               finish(false);
-              return;
+            } else if (!pendingNow()) {
+              noteStart();
+              finish(false);
             }
-            onUpdate = (params) => {
-              previous(params);
-              if (recalled()) return;
-              if (marker) {
-                if (textOf(params).includes(marker) || eventsProven()) finish(true);
+          }, 25);
+          queueWatch.unref?.();
+          const job = tail.then(async () => {
+            if (queueWatch) {
+              clearInterval(queueWatch);
+              queueWatch = undefined;
+            }
+            activeTurns += 1;
+            cancelledThisTurn = false;
+            const previous = onUpdate;
+            let sent = false;
+            let cancelSent = false;
+            let turnResult: { stopReason?: string; error?: string } | undefined;
+            const cancel = () => {
+              if (cancelSent || !sent || settled) return;
+              cancelSent = true;
+              clearAsk();
+              rpc.notify('session/cancel', { sessionId });
+            };
+            const watch = setInterval(() => {
+              if (settled || !sent) return;
+              if (recalled()) cancel();
+              else if (eventsProven()) finish(true);
+            }, 25);
+            try {
+              if (!pendingNow() || recalled()) {
+                if (!recalled() && !pendingNow()) noteStart();
+                finish(false);
                 return;
               }
-              if (relevantUpdate(params)) finish(true);
-            };
-            acceptDelivery = () => {
-              if (!recalled()) finish(true);
-            };
-            sent = true;
-            if (!stillPending() || recalled()) {
-              if (!recalled() && !stillPending()) noteStart();
-              finish(false);
-              return;
-            }
-            // Out of the inbox before the prompt goes, so an in-process plugin (OpenCode 2's `steer`) can't also
-            // deliver it, or take it and start the turn outside this prompt, where its tool calls go unseen.
-            if (claim && !claim()) {
-              if (!recalled()) noteStart();
-              finish(false);
-              return;
-            }
-            noteStart();
-            const outcome = (await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })) as { stopReason?: unknown } | undefined;
-            turnResult = { stopReason: typeof outcome?.stopReason === 'string' ? outcome.stopReason : undefined };
-            if (recalled()) {
-              cancel();
-              finish(false);
-            } else if (!marker || eventsProven()) {
-              finish(true);
-            } else {
-              // The turn returned without an echo. Copilot may still flush events.jsonl.
-              // Stop when the marker appears or the sender withdraws the copy (the confirm abort).
-              while (!settled && !recalled()) {
-                if (child.exitCode !== null || child.signalCode) break;
-                if (eventsProven()) {
-                  finish(true);
-                  break;
+              onUpdate = (params) => {
+                previous(params);
+                if (recalled()) return;
+                if (marker) {
+                  if (textOf(params).includes(marker) || eventsProven()) finish(true);
+                  return;
                 }
-                await new Promise((resolve) => setTimeout(resolve, 25));
-              }
-              if (!settled) {
-                if (recalled()) cancel();
+                if (relevantUpdate(params)) finish(true);
+              };
+              acceptDelivery = () => {
+                if (!recalled()) finish(true);
+              };
+              sent = true;
+              if (!pendingNow() || recalled()) {
+                if (!recalled() && !pendingNow()) noteStart();
                 finish(false);
+                return;
               }
-            }
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            const closed = message === 'agent exited' || message === 'agent stdin is closed';
-            if (sent) turnResult = { error: message };
-            if (!closed) {
-              const auth = AUTH_FAILURE.test(message) || AUTH_FAILURE.test(stderrTail);
-              options.emit(auth ? authMessage(options.bin, stderrTail || message) : message);
-              if (auth) {
-                failure = 1;
-                stopChild('SIGTERM');
+              // Out of the inbox before the prompt goes, so an in-process plugin (OpenCode 2's `steer`) can't also
+              // deliver it, or take it and start the turn outside this prompt, where its tool calls go unseen.
+              if (claimNow && !claimNow()) {
+                if (!recalled()) noteStart();
+                finish(false);
+                return;
               }
+              noteStart();
+              const outcome = (await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })) as { stopReason?: unknown } | undefined;
+              turnResult = { stopReason: typeof outcome?.stopReason === 'string' ? outcome.stopReason : undefined };
+              if (recalled()) {
+                cancel();
+                finish(false);
+              } else if (!marker || eventsProven()) {
+                finish(true);
+              } else {
+                // The turn returned without an echo. Copilot may still flush events.jsonl.
+                // Stop when the marker appears or the sender withdraws the copy (the confirm abort).
+                while (!settled && !recalled()) {
+                  if (child.exitCode !== null || child.signalCode) break;
+                  if (eventsProven()) {
+                    finish(true);
+                    break;
+                  }
+                  await new Promise((resolve) => setTimeout(resolve, 25));
+                }
+                if (!settled) {
+                  if (recalled()) cancel();
+                  finish(false);
+                }
+              }
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              const closed = message === 'agent exited' || message === 'agent stdin is closed';
+              if (sent) turnResult = { error: message };
+              if (!closed) {
+                const auth = AUTH_FAILURE.test(message) || AUTH_FAILURE.test(stderrTail);
+                options.emit(auth ? authMessage(options.bin, stderrTail || message) : message);
+                if (auth) {
+                  failure = 1;
+                  stopChild('SIGTERM');
+                }
+              }
+              finish(false);
+            } finally {
+              clearInterval(watch);
+              onUpdate = previous;
+              acceptDelivery = undefined;
+              activeTurns = Math.max(0, activeTurns - 1);
+              if (activeTurns === 0) options.onTurnSettled?.();
+              clearAsk();
+              endText();
+              if (sent && turnResult) options.onTurnEnd?.(turnResult);
             }
-            finish(false);
-          } finally {
-            clearInterval(watch);
-            onUpdate = previous;
-            acceptDelivery = undefined;
-            activeTurns = Math.max(0, activeTurns - 1);
-            if (activeTurns === 0) options.onTurnSettled?.();
-            clearAsk();
-            endText();
-            if (sent && turnResult) options.onTurnEnd?.(turnResult);
+          });
+          tail = job.then(
+            () => {},
+            () => {},
+          );
+        };
+
+        const steerMarker = promptMarker(text);
+        if (!steering || activeTurns === 0 || !steerMarker) {
+          enqueue();
+          return accepted;
+        }
+        // A turn is running: steer the message into it rather than wait behind it, which can outlast the sender's
+        // wait. It counts once Codex's log has it; otherwise it goes as the next prompt, like any other.
+        void (async () => {
+          if (recalled()) return finish(false);
+          if (!stillPending()) {
+            noteStart();
+            return finish(false);
           }
-        });
-        tail = job.then(
-          () => {},
-          () => {},
-        );
+          const landed = landing();
+          if (!landed) return enqueue();
+          if (claim && !claim()) {
+            if (!recalled()) noteStart();
+            return finish(false);
+          }
+          if (claim) {
+            pendingNow = () => !recalled();
+            claimNow = undefined;
+          }
+          let turnOver = false;
+          void tail.then(() => {
+            turnOver = true;
+          });
+          let outcome: unknown;
+          try {
+            const result = (await rpc.request('_session/steering', {
+              sessionId,
+              prompt: [{ type: 'text', text }],
+              _meta: { steering: { idleBehavior: 'promptRequired' } },
+            })) as { outcome?: unknown } | undefined;
+            outcome = result?.outcome;
+          } catch {
+            // not steered; it goes as a prompt
+          }
+          if (outcome === 'injected') {
+            while (!landed(steerMarker) && !turnOver && !recalled() && child.exitCode === null) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            if (landed(steerMarker)) {
+              noteStart();
+              return finish(true);
+            }
+            if (recalled()) return finish(false);
+          }
+          enqueue();
+        })();
         return accepted;
       },
       close() {

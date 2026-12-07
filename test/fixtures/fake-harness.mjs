@@ -27,7 +27,16 @@ const stop = () => process.exit(0);
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
 
-const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+// session/prompt requests not answered yet: a turn is running while this is not empty.
+const openPrompts = new Set();
+const send = (obj) => {
+  if (obj && obj.id !== undefined && !obj.method) openPrompts.delete(obj.id);
+  process.stdout.write(JSON.stringify(obj) + '\n');
+};
+// FAKE_ACP_STEERING: codex-acp's `_session/steering`. A steered message lands in the thread's rollout under
+// CODEX_HOME, which is how the host knows Codex has it; FAKE_ACP_STEER_DROP answers "injected" and drops it.
+const rolloutOf = (sessionId) =>
+  path.join(process.env.CODEX_HOME || '', 'sessions', '2026', '12', '07', `rollout-2026-12-07T10-00-00-${sessionId}.jsonl`);
 
 function readHookState() {
   try {
@@ -261,8 +270,24 @@ if (args[0] === '--version') {
       send({
         jsonrpc: '2.0',
         id: msg.id,
-        result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities }, agentInfo: { name, version: '0' } },
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: { mcpCapabilities },
+          agentInfo: { name, version: '0' },
+          ...(process.env.FAKE_ACP_STEERING === '1' ? { _meta: { steering: { supported: true } } } : {}),
+        },
       });
+    } else if (msg.method === '_session/steering') {
+      const text = (msg.params?.prompt ?? []).map((part) => part?.text ?? '').join('\n');
+      log({ event: 'steer', text, running: openPrompts.size > 0, idle: msg.params?._meta?.steering?.idleBehavior });
+      if (openPrompts.size === 0) {
+        send({ jsonrpc: '2.0', id: msg.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } });
+      } else {
+        if (process.env.FAKE_ACP_STEER_DROP !== '1') {
+          fs.appendFileSync(rolloutOf(msg.params?.sessionId), JSON.stringify({ type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text }] } }) + '\n');
+        }
+        send({ jsonrpc: '2.0', id: msg.id, result: { outcome: 'injected' } });
+      }
     } else if (msg.method === 'session/new' || msg.method === 'session/load') {
       const noStdio = name === 'copilot' || process.env.FAKE_ACP_NO_STDIO === '1';
       if (noStdio) {
@@ -296,9 +321,15 @@ if (args[0] === '--version') {
           result: { sessionId: process.env.FAKE_ACP_SESSION_ID || `sess-${process.pid}`, configOptions: agentConfigOptions() },
         });
       } else {
-        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: process.env.FAKE_ACP_SESSION_ID || 'sess-acp' } });
+        const sessionId = process.env.FAKE_ACP_SESSION_ID || 'sess-acp';
+        if (process.env.FAKE_ACP_STEERING === '1') {
+          fs.mkdirSync(path.dirname(rolloutOf(sessionId)), { recursive: true });
+          fs.writeFileSync(rolloutOf(sessionId), JSON.stringify({ type: 'session_meta', payload: { id: sessionId } }) + '\n');
+        }
+        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId } });
       }
     } else if (msg.method === 'session/prompt') {
+      openPrompts.add(msg.id);
       // FAKE_ACP_EXIT_ON_PROMPT: the harness dies on its own (a crash, a sign-out) with that exit code.
       if (process.env.FAKE_ACP_EXIT_ON_PROMPT) process.exit(Number(process.env.FAKE_ACP_EXIT_ON_PROMPT));
       if (process.env.FAKE_ACP_AUTH_LATE === '1') {

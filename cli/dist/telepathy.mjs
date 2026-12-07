@@ -4455,6 +4455,44 @@ function promptMarker(text) {
   const match = PROMPT_MARKER.exec(text);
   return match ? `telepathy-id:${match[1]}` : void 0;
 }
+function advertisesSteering(result) {
+  const meta3 = result?._meta;
+  return meta3?.steering?.supported === true;
+}
+function rolloutWatch(codexHome, threadId) {
+  let file2 = findRollout(codexHome, threadId);
+  if (!file2) return void 0;
+  const sizeOf = (f) => {
+    try {
+      return fs21.statSync(f).size;
+    } catch {
+      return 0;
+    }
+  };
+  let offset = sizeOf(file2);
+  let seen = "";
+  return (marker) => {
+    if (seen.includes(marker)) return true;
+    const current = findRollout(codexHome, threadId);
+    if (current && current !== file2) {
+      file2 = current;
+      offset = 0;
+    }
+    const size = sizeOf(file2);
+    if (size > offset) {
+      const fd = fs21.openSync(file2, "r");
+      try {
+        const chunk = Buffer.alloc(size - offset);
+        fs21.readSync(fd, chunk, 0, chunk.length, offset);
+        offset = size;
+        seen = seen.slice(-200) + chunk.toString("utf8");
+      } finally {
+        fs21.closeSync(fd);
+      }
+    }
+    return seen.includes(marker);
+  };
+}
 function copilotEventsHaveMarker(sessionId, marker) {
   const files = /* @__PURE__ */ new Set([copilotEventsFile(sessionId)]);
   const recorded2 = readSession(sessionPeerId("copilot", 0, sessionId))?.transcriptPath;
@@ -4751,6 +4789,9 @@ async function startAcpSession(options) {
     sessionReady = true;
     options.emit(`session ${sessionId}`);
     let tail2 = Promise.resolve();
+    const steering = advertisesSteering(initialized) && options.agent === "codex";
+    const codexHome = (options.env ?? process.env).CODEX_HOME || path23.join(os11.homedir(), ".codex");
+    const landing = () => steering ? rolloutWatch(codexHome, sessionId) : void 0;
     session = {
       sessionId,
       child,
@@ -4762,6 +4803,8 @@ async function startAcpSession(options) {
       releaseStdin,
       prompt(text, stillPending2 = () => true, withdrawn, onStart, claim2) {
         const recalled = withdrawn ?? (() => !stillPending2());
+        let pendingNow = stillPending2;
+        let claimNow = claim2;
         const marker = options.agent === "copilot" ? promptMarker(text) : void 0;
         const eventsProven = () => !!marker && copilotEventsHaveMarker(sessionId, marker);
         let resolveAccepted = () => {
@@ -4786,119 +4829,168 @@ async function startAcpSession(options) {
           }
           resolveAccepted(ok);
         };
-        queueWatch = setInterval(() => {
-          if (settled) return;
-          if (recalled()) {
-            finish(false);
-          } else if (!stillPending2()) {
-            noteStart();
-            finish(false);
-          }
-        }, 25);
-        queueWatch.unref?.();
-        const job = tail2.then(async () => {
-          if (queueWatch) {
-            clearInterval(queueWatch);
-            queueWatch = void 0;
-          }
-          activeTurns += 1;
-          cancelledThisTurn = false;
-          const previous = onUpdate;
-          let sent = false;
-          let cancelSent = false;
-          let turnResult;
-          const cancel = () => {
-            if (cancelSent || !sent || settled) return;
-            cancelSent = true;
-            clearAsk();
-            rpc.notify("session/cancel", { sessionId });
-          };
-          const watch2 = setInterval(() => {
-            if (settled || !sent) return;
-            if (recalled()) cancel();
-            else if (eventsProven()) finish(true);
-          }, 25);
-          try {
-            if (!stillPending2() || recalled()) {
-              if (!recalled() && !stillPending2()) noteStart();
+        const enqueue = () => {
+          queueWatch = setInterval(() => {
+            if (settled) return;
+            if (recalled()) {
               finish(false);
-              return;
+            } else if (!pendingNow()) {
+              noteStart();
+              finish(false);
             }
-            onUpdate = (params) => {
-              previous(params);
-              if (recalled()) return;
-              if (marker) {
-                if (textOf(params).includes(marker) || eventsProven()) finish(true);
+          }, 25);
+          queueWatch.unref?.();
+          const job = tail2.then(async () => {
+            if (queueWatch) {
+              clearInterval(queueWatch);
+              queueWatch = void 0;
+            }
+            activeTurns += 1;
+            cancelledThisTurn = false;
+            const previous = onUpdate;
+            let sent = false;
+            let cancelSent = false;
+            let turnResult;
+            const cancel = () => {
+              if (cancelSent || !sent || settled) return;
+              cancelSent = true;
+              clearAsk();
+              rpc.notify("session/cancel", { sessionId });
+            };
+            const watch2 = setInterval(() => {
+              if (settled || !sent) return;
+              if (recalled()) cancel();
+              else if (eventsProven()) finish(true);
+            }, 25);
+            try {
+              if (!pendingNow() || recalled()) {
+                if (!recalled() && !pendingNow()) noteStart();
+                finish(false);
                 return;
               }
-              if (relevantUpdate(params)) finish(true);
-            };
-            acceptDelivery = () => {
-              if (!recalled()) finish(true);
-            };
-            sent = true;
-            if (!stillPending2() || recalled()) {
-              if (!recalled() && !stillPending2()) noteStart();
-              finish(false);
-              return;
-            }
-            if (claim2 && !claim2()) {
-              if (!recalled()) noteStart();
-              finish(false);
-              return;
-            }
-            noteStart();
-            const outcome = await rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
-            turnResult = { stopReason: typeof outcome?.stopReason === "string" ? outcome.stopReason : void 0 };
-            if (recalled()) {
-              cancel();
-              finish(false);
-            } else if (!marker || eventsProven()) {
-              finish(true);
-            } else {
-              while (!settled && !recalled()) {
-                if (child.exitCode !== null || child.signalCode) break;
-                if (eventsProven()) {
-                  finish(true);
-                  break;
+              onUpdate = (params) => {
+                previous(params);
+                if (recalled()) return;
+                if (marker) {
+                  if (textOf(params).includes(marker) || eventsProven()) finish(true);
+                  return;
                 }
-                await new Promise((resolve) => setTimeout(resolve, 25));
-              }
-              if (!settled) {
-                if (recalled()) cancel();
+                if (relevantUpdate(params)) finish(true);
+              };
+              acceptDelivery = () => {
+                if (!recalled()) finish(true);
+              };
+              sent = true;
+              if (!pendingNow() || recalled()) {
+                if (!recalled() && !pendingNow()) noteStart();
                 finish(false);
+                return;
               }
-            }
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            const closed = message === "agent exited" || message === "agent stdin is closed";
-            if (sent) turnResult = { error: message };
-            if (!closed) {
-              const auth = AUTH_FAILURE.test(message) || AUTH_FAILURE.test(stderrTail);
-              options.emit(auth ? authMessage(options.bin, stderrTail || message) : message);
-              if (auth) {
-                failure2 = 1;
-                stopChild("SIGTERM");
+              if (claimNow && !claimNow()) {
+                if (!recalled()) noteStart();
+                finish(false);
+                return;
               }
+              noteStart();
+              const outcome = await rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+              turnResult = { stopReason: typeof outcome?.stopReason === "string" ? outcome.stopReason : void 0 };
+              if (recalled()) {
+                cancel();
+                finish(false);
+              } else if (!marker || eventsProven()) {
+                finish(true);
+              } else {
+                while (!settled && !recalled()) {
+                  if (child.exitCode !== null || child.signalCode) break;
+                  if (eventsProven()) {
+                    finish(true);
+                    break;
+                  }
+                  await new Promise((resolve) => setTimeout(resolve, 25));
+                }
+                if (!settled) {
+                  if (recalled()) cancel();
+                  finish(false);
+                }
+              }
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              const closed = message === "agent exited" || message === "agent stdin is closed";
+              if (sent) turnResult = { error: message };
+              if (!closed) {
+                const auth = AUTH_FAILURE.test(message) || AUTH_FAILURE.test(stderrTail);
+                options.emit(auth ? authMessage(options.bin, stderrTail || message) : message);
+                if (auth) {
+                  failure2 = 1;
+                  stopChild("SIGTERM");
+                }
+              }
+              finish(false);
+            } finally {
+              clearInterval(watch2);
+              onUpdate = previous;
+              acceptDelivery = void 0;
+              activeTurns = Math.max(0, activeTurns - 1);
+              if (activeTurns === 0) options.onTurnSettled?.();
+              clearAsk();
+              endText();
+              if (sent && turnResult) options.onTurnEnd?.(turnResult);
             }
-            finish(false);
-          } finally {
-            clearInterval(watch2);
-            onUpdate = previous;
-            acceptDelivery = void 0;
-            activeTurns = Math.max(0, activeTurns - 1);
-            if (activeTurns === 0) options.onTurnSettled?.();
-            clearAsk();
-            endText();
-            if (sent && turnResult) options.onTurnEnd?.(turnResult);
+          });
+          tail2 = job.then(
+            () => {
+            },
+            () => {
+            }
+          );
+        };
+        const steerMarker = promptMarker(text);
+        if (!steering || activeTurns === 0 || !steerMarker) {
+          enqueue();
+          return accepted;
+        }
+        void (async () => {
+          if (recalled()) return finish(false);
+          if (!stillPending2()) {
+            noteStart();
+            return finish(false);
           }
-        });
-        tail2 = job.then(
-          () => {
-          },
-          () => {
+          const landed = landing();
+          if (!landed) return enqueue();
+          if (claim2 && !claim2()) {
+            if (!recalled()) noteStart();
+            return finish(false);
           }
-        );
+          if (claim2) {
+            pendingNow = () => !recalled();
+            claimNow = void 0;
+          }
+          let turnOver = false;
+          void tail2.then(() => {
+            turnOver = true;
+          });
+          let outcome;
+          try {
+            const result = await rpc.request("_session/steering", {
+              sessionId,
+              prompt: [{ type: "text", text }],
+              _meta: { steering: { idleBehavior: "promptRequired" } }
+            });
+            outcome = result?.outcome;
+          } catch {
+          }
+          if (outcome === "injected") {
+            while (!landed(steerMarker) && !turnOver && !recalled() && child.exitCode === null) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            if (landed(steerMarker)) {
+              noteStart();
+              return finish(true);
+            }
+            if (recalled()) return finish(false);
+          }
+          enqueue();
+        })();
         return accepted;
       },
       close() {
@@ -4929,6 +5021,7 @@ var init_host = __esm({
     init_launch();
     init_mcp_env();
     init_confirm();
+    init_codex_activity();
     init_peers();
     init_version();
     init_entry();
