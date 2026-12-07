@@ -35161,7 +35161,7 @@ function codexBlocked() {
   return void 0;
 }
 var daemonMs = () => Math.min(timeoutMs(), 1e4);
-async function withCodex(fn) {
+async function withCodex(fn, onVia) {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
@@ -35170,10 +35170,12 @@ async function withCodex(fn) {
   try {
     return await withCodexDaemon("codex", process.env, daemonMs(), (rpc) => {
       reached = true;
+      onVia?.("daemon");
       return fn(rpc);
     });
   } catch (err) {
     if (reached) throw err;
+    onVia?.("app-server");
     return withAppServer(fn);
   }
 }
@@ -35231,8 +35233,9 @@ async function listHooks(rpc) {
   return [...seen.values()];
 }
 async function trustTelepathyCodexHooks(statuses) {
+  let via;
   try {
-    return await withCodex(async (rpc) => {
+    const result = await withCodex(async (rpc) => {
       const hooks = await listHooks(rpc);
       const due = hooks.filter((hook) => statuses.includes(hook.trustStatus));
       const left = hooks.filter((hook) => !due.includes(hook));
@@ -35246,7 +35249,8 @@ async function trustTelepathyCodexHooks(statuses) {
         return { trusted, left: [...left, ...missed], error: `Codex still shows ${missed.map((h) => h.eventName || h.key).join(", ")} as not trusted` };
       }
       return { trusted, left };
-    });
+    }, (path38) => via = path38);
+    return { ...result, via };
   } catch (err) {
     return { trusted: [], left: [], error: err.message };
   }
@@ -35536,7 +35540,11 @@ async function replaceRetiredAdapter(harness, dryRun = false) {
 }
 async function retrustChangedCodexHooks(say) {
   const result = await trustTelepathyCodexHooks(["modified"]);
-  if (result.trusted.length) say(`Codex: approved telepathy's ${result.trusted.length} updated hooks again.`);
+  if (result.trusted.length) {
+    say(
+      result.via === "daemon" ? `Codex: approved telepathy's ${result.trusted.length} updated hooks again; open Codex sessions picked that up.` : `Codex: approved telepathy's ${result.trusted.length} updated hooks again. Codex sessions already running show "Hook failed" after tool calls until they restart, because the update replaced the folder their hooks run from.`
+    );
+  }
   const untrusted = result.left.filter((hook) => hook.trustStatus === "untrusted").length;
   if (untrusted) say(`Codex: ${untrusted} telepathy hooks were never approved. Open /hooks in Codex, or run \`telepathy setup\`.`);
   if (result.error) {
@@ -35608,7 +35616,7 @@ async function updateAll(options = {}) {
   }
   if (changed) {
     say(
-      '\nSessions that are already running keep the version they started with: restart them to load the update. Running Codex sessions show "Hook failed" after tool calls until they restart, because the update replaces the folder their hooks run from.'
+      "\nSessions that are already running keep the version they started with: restart them to load the update."
     );
   }
   if (after.some((i) => i.agent === "codex")) await retrustChangedCodexHooks(say);

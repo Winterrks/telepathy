@@ -186,7 +186,14 @@ export async function replaceRetiredAdapter(harness: Harness, dryRun = false): P
  */
 export async function retrustChangedCodexHooks(say: (line: string) => void): Promise<boolean> {
   const result = await trustTelepathyCodexHooks(['modified']);
-  if (result.trusted.length) say(`Codex: approved telepathy's ${result.trusted.length} updated hooks again.`);
+  if (result.trusted.length) {
+    say(
+      result.via === 'daemon'
+        ? `Codex: approved telepathy's ${result.trusted.length} updated hooks again; open Codex sessions picked that up.`
+        : `Codex: approved telepathy's ${result.trusted.length} updated hooks again. Codex sessions already running show ` +
+            '"Hook failed" after tool calls until they restart, because the update replaced the folder their hooks run from.',
+    );
+  }
   const untrusted = result.left.filter((hook) => hook.trustStatus === 'untrusted').length;
   if (untrusted) say(`Codex: ${untrusted} telepathy hooks were never approved. Open /hooks in Codex, or run \`telepathy setup\`.`);
   if (result.error) {
@@ -282,9 +289,7 @@ export async function updateAll(options: UpdateAllOptions = {}): Promise<number>
   }
   if (changed) {
     say(
-      '\nSessions that are already running keep the version they started with: restart them to load the update. ' +
-        'Running Codex sessions show "Hook failed" after tool calls until they restart, because the update replaces ' +
-        'the folder their hooks run from.',
+      '\nSessions that are already running keep the version they started with: restart them to load the update.',
     );
   }
   // Codex may have updated its own copy first (it refreshes marketplace plugins), which leaves the hooks changed

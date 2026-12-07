@@ -157,11 +157,24 @@ test('update re-approves only Codex hooks the user had approved before', async (
     const result = await cli(['update'], w.env);
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /Codex: 0\.8\.0 → 0\.9\.0/);
-    assert.match(result.stdout, /approved telepathy's 3 updated hooks again/);
+    assert.match(result.stdout, /approved telepathy's 3 updated hooks again\. Codex sessions already running show "Hook failed"/);
     assert.match(result.stdout, /1 telepathy hooks were never approved/);
     const approved = JSON.parse(fs.readFileSync(w.hookState, 'utf8')) as Record<string, string>;
     assert.equal(Object.keys(approved).length, 3);
     assert.equal(approved['telepathy@telepathy:hooks/codex-hooks.json:permission_request:0:0'], undefined);
+  } finally {
+    w.done();
+  }
+});
+
+test("update through Codex's background server says open sessions picked the approval up", async () => {
+  const w = world(['codex'], { FAKE_CODEX_HOOKS: HOOKS(['modified', 'modified', 'modified', 'modified']), FAKE_CODEX_UPGRADE_TO: '0.9.0', FAKE_CODEX_DAEMON: '1' });
+  plantCodex(w.sb, '0.8.0');
+  try {
+    const result = await cli(['update'], w.env);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Codex: approved telepathy's 4 updated hooks again; open Codex sessions picked that up\./);
+    assert.doesNotMatch(result.stdout, /Hook failed/);
   } finally {
     w.done();
   }

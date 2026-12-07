@@ -38,6 +38,11 @@ export interface TrustResult {
   left: CodexHook[];
   /** Set when Codex could not be asked. Nothing was written. */
   error?: string;
+  /**
+   * `daemon`: Codex's shared background server took the approval and reloaded the sessions it runs. `app-server`: a
+   * separate process wrote it, which sessions already running don't see until they restart.
+   */
+  via?: 'daemon' | 'app-server';
 }
 
 const timeoutMs = () => {
@@ -61,7 +66,7 @@ type Rpc = Pick<DaemonRpc, 'request'>;
 const daemonMs = () => Math.min(timeoutMs(), 10_000);
 
 /** The daemon when one answers; otherwise a `codex app-server` of its own. */
-async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>): Promise<T> {
+async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>, onVia?: (via: 'daemon' | 'app-server') => void): Promise<T> {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold('codex');
@@ -70,11 +75,13 @@ async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>): Promise<T> {
   try {
     return await withCodexDaemon('codex', process.env, daemonMs(), (rpc) => {
       reached = true;
+      onVia?.('daemon');
       return fn(rpc);
     });
   } catch (err) {
     // A failure inside the daemon is the answer; only no daemon (or no answer from it) falls back.
     if (reached) throw err;
+    onVia?.('app-server');
     return withAppServer(fn);
   }
 }
@@ -148,8 +155,9 @@ export async function telepathyCodexHooks(): Promise<{ hooks: CodexHook[]; error
  * auto-update passes only modified, so a hook the user never approved stays theirs to approve.
  */
 export async function trustTelepathyCodexHooks(statuses: readonly HookTrust[]): Promise<TrustResult> {
+  let via: TrustResult['via'];
   try {
-    return await withCodex(async (rpc) => {
+    const result = await withCodex(async (rpc): Promise<TrustResult> => {
       const hooks = await listHooks(rpc);
       const due = hooks.filter((hook) => statuses.includes(hook.trustStatus));
       const left = hooks.filter((hook) => !due.includes(hook));
@@ -164,7 +172,8 @@ export async function trustTelepathyCodexHooks(statuses: readonly HookTrust[]): 
         return { trusted, left: [...left, ...missed], error: `Codex still shows ${missed.map((h) => h.eventName || h.key).join(', ')} as not trusted` };
       }
       return { trusted, left };
-    });
+    }, (path) => (via = path));
+    return { ...result, via };
   } catch (err) {
     return { trusted: [], left: [], error: (err as Error).message };
   }
