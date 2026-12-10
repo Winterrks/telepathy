@@ -61,8 +61,14 @@ export function ensureDir(dir: string): string {
 export function writeJsonAtomic(file: string, value: unknown): void {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    // A write cut short (a full disk) leaves a partial file; one per retry would pile up.
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 export function readJson<T>(file: string): T | undefined {

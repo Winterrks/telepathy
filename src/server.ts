@@ -150,6 +150,8 @@ startWakeFlusher();
 scheduleAutoUpdate('server');
 // A connected Grok Bot's host does not survive a reboot. Any session's server brings it back.
 void import('./grokbot/cli.ts').then((m) => m.ensureGrokbotHosts()).catch(() => {});
+// So does a bridge that crashed (one that was stopped stays stopped).
+void import('./bridge/revive.ts').then((m) => m.reviveBridge()).catch(() => {});
 
 const presenceFor = new Set<string>();
 

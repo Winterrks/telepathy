@@ -6,7 +6,7 @@ import { envDurationMs } from '../core/paths.ts';
 import { type Peer, peerRef, resolvePeer } from '../core/peers.ts';
 import { VERSION } from '../core/version.ts';
 import { call, UNREACHABLE } from './client.ts';
-import { isOnline, knownDevices, logEvent, preview, type RemoteDevice, type RemotePeerWire } from './state.ts';
+import { bridgeAlive, isOnline, knownDevices, logEvent, preview, type RemoteDevice, type RemotePeerWire } from './state.ts';
 
 /**
  * Sessions on other devices, as every telepathy process sees them: the daemon's last listing of each trusted
@@ -69,6 +69,12 @@ export interface RemoteListing {
   peers: { peer: Peer; status?: string; delivery?: string }[];
 }
 
+/** Said instead of "offline" when the bridge that would reach those devices is this device's own, and it isn't running. */
+export function bridgeDownNote(slugs: string[]): string {
+  const them = slugs.length === 1 ? slugs[0] : `your other devices (${slugs.join(', ')})`;
+  return `This device's telepathy bridge is not running, so ${them} can't be reached from here. \`telepathy bridge start\` starts it.`;
+}
+
 /** Every trusted device the daemon knows, online or not, with its sessions qualified by `@<device>`. */
 export function remoteListings(now = Date.now()): RemoteListing[] {
   return knownDevices().map((device) => {
@@ -86,6 +92,8 @@ export function remoteListings(now = Date.now()): RemoteListing[] {
 /** Lines for list_peers: each device, then its sessions in the same `- address [ref] · …` shape. */
 export function formatRemoteListings(listings: RemoteListing[], now = Date.now()): string[] {
   if (!listings.length) return [];
+  // Not one of them is offline: this device has no bridge running to see them.
+  if (!bridgeAlive()) return [bridgeDownNote(listings.map((l) => l.device.slug))];
   const lines: string[] = [];
   for (const { device, online, peers } of listings) {
     const via = device.trust === 'tailscale' ? 'your tailnet' : `paired, ${device.route === 'tailscale' ? 'over Tailscale' : 'on the local network'}`;
@@ -137,6 +145,7 @@ export async function sendRemote(
           : 'Run `telepathy bridge start` on both devices; devices of your own tailnet appear by themselves, others need `telepathy bridge pair`.'),
     };
   }
+  if (!bridgeAlive()) return { ok: false, error: `Message failed: ${bridgeDownNote([device.slug])} Nothing was sent.` };
   if (!isOnline(device)) {
     return {
       ok: false,

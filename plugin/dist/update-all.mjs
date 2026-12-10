@@ -563,8 +563,22 @@ var SPECS = {
   openclaw: { id: "openclaw", label: "OpenClaw", names: ["openclaw"], script: /(^|[\s/])openclaw(\.mjs|\.js)?(\s|$)/ },
   pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
 };
+var agentSpec = (agent) => SPECS[agent];
 var agentLabel = (agent) => SPECS[agent].label;
 var AGENT_ALTERNATION = [...AGENT_IDS].sort((a, b) => b.length - a.length).join("|");
+var SESSION_MARKERS = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_PLUGIN_ROOT",
+  "CODEX_THREAD_ID",
+  "OPENCODE",
+  "TELEPATHY_AGENT_PID",
+  "TELEPATHY_NAME",
+  ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
+];
 
 // src/cli/harnesses.ts
 import { execFileSync as execFileSync2 } from "node:child_process";

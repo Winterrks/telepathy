@@ -34,6 +34,7 @@ import {
   bridgePort,
   DEVICE_ID,
   daemonFile,
+  keepRunningFile,
   deviceIdentity,
   logEvent,
   manualHosts,
@@ -221,6 +222,32 @@ const pairingOpen = () => {
   return !!open?.until && open.until > Date.now();
 };
 
+/** Errors from a full or failing disk, or too many open files: they pass, and the next write tries again. */
+const PASSING_FS_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EIO', 'EROFS', 'EMFILE', 'ENFILE', 'EAGAIN']);
+
+/**
+ * A full disk once took the bridge down for weeks: a state file it couldn't write threw outside any handler. Errors
+ * like that are logged (at most once a minute) and the bridge keeps running; anything else still ends it, and
+ * `reviveBridge` starts it again because it left daemon.json behind.
+ */
+function keepThroughDiskErrors(): void {
+  let lastLogged = 0;
+  const onError = (err: unknown) => {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code && PASSING_FS_ERRORS.has(code)) {
+      if (Date.now() - lastLogged > 60_000) {
+        lastLogged = Date.now();
+        console.error(`telepathy bridge: ${(err as Error).message} (still running; it retries)`);
+      }
+      return;
+    }
+    console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    process.exit(1);
+  };
+  process.on('uncaughtException', onError);
+  process.on('unhandledRejection', onError);
+}
+
 export async function runDaemon(): Promise<number> {
   const self = deviceIdentity();
   const settings = readSettings();
@@ -230,6 +257,7 @@ export async function runDaemon(): Promise<number> {
     console.error(`telepathy bridge: already running (pid ${running.pid}).`);
     return 1;
   }
+  keepThroughDiskErrors();
 
   const startedMs = Date.now();
   const entry = resolveArgvPath(process.argv[1] ?? '');
@@ -1072,6 +1100,14 @@ export async function runDaemon(): Promise<number> {
   const finished = new Promise<number>((resolve) => (finish = resolve));
   /** Set by SIGTERM or SIGINT: a restart that fails then does not bring this bridge back. */
   let stopped = false;
+  // From the start, so a signal while it is still coming up (a shutdown) cleans up as well as a later one does.
+  const stop = () => {
+    stopped = true;
+    stopLoops();
+    finish(0);
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
 
   /**
    * Hands the port to a bridge started from the file installed now. If that one does not come up, this one takes
@@ -1119,21 +1155,27 @@ export async function runDaemon(): Promise<number> {
   };
 
   ensureDir(bridgeDir());
+  if (stopped) return 0;
   if (!(await startLoops())) {
     console.error(`telepathy bridge: port ${port} is in use. Set TELEPATHY_BRIDGE_PORT to another port on every device.`);
     stopLoops();
     return 1;
   }
+  // Stopped while it bound: startLoops undid the pause, so stop again.
+  if (stopped) {
+    paused = false;
+    stopLoops();
+    return 0;
+  }
   console.log(
     `telepathy bridge: ${self.name} (${self.id}) listening on ${[...servers.keys()].map((a) => `${a}:${port}`).join(', ')}`,
   );
+  // So a crash, a reboot or a kill brings it back (`src/bridge/revive.ts`); `telepathy bridge stop` removes it.
+  try {
+    writeJsonAtomic(keepRunningFile(), { entry, port });
+  } catch (err) {
+    console.error(`telepathy bridge: ${(err as Error).message}`);
+  }
 
-  const stop = () => {
-    stopped = true;
-    stopLoops();
-    finish(0);
-  };
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
   return await finished;
 }

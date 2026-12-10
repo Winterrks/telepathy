@@ -22,6 +22,7 @@ import {
   deviceIdentity,
   forgetDevice,
   isOnline,
+  keepRunningFile,
   manualHosts,
   pairingDir,
   PROTOCOL,
@@ -133,6 +134,8 @@ async function start(flags: string[]): Promise<number> {
 }
 
 async function stop(): Promise<number> {
+  // Stopped on purpose: nothing starts it again until `telepathy bridge start`.
+  fs.rmSync(keepRunningFile(), { force: true });
   const daemon = readDaemon();
   if (!daemon) {
     console.log('telepathy bridge is not running.');
@@ -473,6 +476,10 @@ function render(withMessages: boolean, now = Date.now()): string {
       continue;
     }
     const trust = device.trust === 'tailscale' ? 'your tailnet' : 'paired';
+    if (!daemon) {
+      lines.push(`  ${device.slug} · ${trust} · not reachable while this device's bridge is stopped`);
+      continue;
+    }
     if (!online) {
       lines.push(`  ${device.slug} · ${trust} · offline, last seen ${formatAgo(now - Date.parse(device.lastSeen))}`);
       continue;

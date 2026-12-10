@@ -135,3 +135,28 @@ export function isAgentProcess(
   }
   return false;
 }
+
+/**
+ * Variables that say which harness session a process belongs to. The started agent is a session of its own,
+ * so it must not inherit the parent's: Claude's inbox socket would post its messages to the parent.
+ */
+export const SESSION_MARKERS = [
+  'CLAUDECODE',
+  'CLAUDE_CODE_ENTRYPOINT',
+  'CLAUDE_CODE_SSE_PORT',
+  'CLAUDE_CODE_MESSAGING_SOCKET',
+  'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CLAUDE_PLUGIN_ROOT',
+  'CODEX_THREAD_ID',
+  'OPENCODE',
+  'TELEPATHY_AGENT_PID',
+  'TELEPATHY_NAME',
+  ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? []),
+];
+
+/** `env` without any session's markers: for a process that belongs to no session, like an agent or the bridge. */
+export function withoutSessionMarkers(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const name of SESSION_MARKERS) delete out[name];
+  return out;
+}

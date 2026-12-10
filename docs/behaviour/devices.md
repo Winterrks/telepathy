@@ -42,6 +42,13 @@ telepathy bridge watch                # live view: devices, their sessions, and 
   first, and if the new bridge does not start, the running one keeps going. `telepathy bridge status` shows each
   device's version and when this bridge restarts. A device on a version this one can't talk to is still listed, with
   its version.
+- **When this device's bridge is down:** every other device is out of reach, so `list_peers`, `ListAgents`, a send
+  to `@<device>` and `telepathy bridge status` say that this device's bridge isn't running and that
+  `telepathy bridge start` starts it, instead of calling the other devices offline. A bridge that crashed, was
+  killed, or went down when the machine restarted starts again the next time a session's telepathy server starts, or
+  at the daily update check (at most once every 10 minutes; `TELEPATHY_BRIDGE_REVIVE=0` turns this off). Only
+  `telepathy bridge stop` keeps it off, until `telepathy bridge start`. A full disk or a failing write no longer stops
+  it: it logs the error and tries again.
 - **Names:** a device is called by its host name. `telepathy bridge name <name>` changes it.
 - **Agents:** `start_agent` with `device` starts an agent on another device, once that device allows it
   (`telepathy bridge allow-agents <device>` there). See [On another device](subagents.md#on-another-device).

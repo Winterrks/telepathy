@@ -61,8 +61,13 @@ function ensureDir(dir) {
 function writeJsonAtomic(file, value) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 function readJson(file) {
   try {
@@ -508,6 +513,19 @@ function isAgentProcess(agent, comm, args, kernelName = () => void 0) {
   }
   return false;
 }
+var SESSION_MARKERS = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_PLUGIN_ROOT",
+  "CODEX_THREAD_ID",
+  "OPENCODE",
+  "TELEPATHY_AGENT_PID",
+  "TELEPATHY_NAME",
+  ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
+];
 
 // src/core/version.ts
 var VERSION = true ? "0.15.2" : "0.0.0-dev";
@@ -3899,6 +3917,11 @@ var deviceFile = () => path18.join(bridgeDir(), "device.json");
 var trustedFile = () => path18.join(bridgeDir(), "trusted.json");
 var remoteFile = () => path18.join(bridgeDir(), "remote.json");
 var daemonFile = () => path18.join(bridgeDir(), "daemon.json");
+function bridgeAlive() {
+  const record = readJson(daemonFile());
+  if (typeof record?.pid !== "number") return false;
+  return isSameProcess(record.pid, typeof record.procStart === "string" ? record.procStart : void 0);
+}
 var eventsFile = () => path18.join(bridgeDir(), "events.jsonl");
 function bridgePort() {
   const raw = Number(process.env.TELEPATHY_BRIDGE_PORT);
@@ -4009,6 +4032,10 @@ function asPeer(wire, device, qualified) {
     hasServer: true
   };
 }
+function bridgeDownNote(slugs) {
+  const them = slugs.length === 1 ? slugs[0] : `your other devices (${slugs.join(", ")})`;
+  return `This device's telepathy bridge is not running, so ${them} can't be reached from here. \`telepathy bridge start\` starts it.`;
+}
 var marginMs = () => envDurationMs("TELEPATHY_BRIDGE_MARGIN_MS", 1500);
 async function sendRemote(self, target, body, extra = {}, opts = {}) {
   const device = findDevice(target.slug);
@@ -4019,6 +4046,7 @@ async function sendRemote(self, target, body, extra = {}, opts = {}) {
       error: `No device named "${target.slug}" is reachable. ` + (known.length ? `Known devices: ${known.join(", ")}.` : "Run `telepathy bridge start` on both devices; devices of your own tailnet appear by themselves, others need `telepathy bridge pair`.")
     };
   }
+  if (!bridgeAlive()) return { ok: false, error: `Message failed: ${bridgeDownNote([device.slug])} Nothing was sent.` };
   if (!isOnline(device)) {
     return {
       ok: false,
@@ -5181,19 +5209,6 @@ function limitNotice(text) {
 }
 
 // src/agent/host.ts
-var SESSION_MARKERS = [
-  "CLAUDECODE",
-  "CLAUDE_CODE_ENTRYPOINT",
-  "CLAUDE_CODE_SSE_PORT",
-  "CLAUDE_CODE_MESSAGING_SOCKET",
-  "CLAUDE_CODE_MESSAGING_TOKEN",
-  "CLAUDE_PLUGIN_ROOT",
-  "CODEX_THREAD_ID",
-  "OPENCODE",
-  "TELEPATHY_AGENT_PID",
-  "TELEPATHY_NAME",
-  ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
-];
 var orphanMs = (parent) => envDurationMs("TELEPATHY_AGENT_ORPHAN_MS", parent === "claude" ? 15e3 : 10 * 6e4);
 var span = (ms) => {
   const [n, unit] = ms < 12e4 ? [Math.round(ms / 1e3), "second"] : [Math.round(ms / 6e4), "minute"];

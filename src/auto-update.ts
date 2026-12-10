@@ -7,6 +7,7 @@ import { configuredEnv, ensureDir, readJson, stateDir, writeJsonAtomic } from '.
 import { isAlive } from './core/proc.ts';
 import { updateGlobalCli } from './cli-self-update.ts';
 import { retrustChangedCodexHooks, updateAll } from './update-all.ts';
+import { reviveBridge } from './bridge/revive.ts';
 import { latestGithubVersion, rememberGithubVersion } from './version-check.ts';
 
 /**
@@ -128,6 +129,8 @@ function releaseLock(): void {
  * (from the bridge) skips the 24h stamp.
  */
 export async function runAutoUpdate(): Promise<void> {
+  // A bridge that crashed comes back here too, even with auto-update off: it is not an update.
+  if (reviveBridge()) logAutoUpdate('started the telepathy bridge again: it had stopped without being stopped');
   const force = process.env.TELEPATHY_AUTO_UPDATE_FORCE === '1';
   delete process.env.TELEPATHY_AUTO_UPDATE_FORCE;
   if (!autoUpdateEnabled()) {

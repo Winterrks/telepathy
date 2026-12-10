@@ -4,7 +4,7 @@ import path from 'node:path';
 import { startAcpSession, type AcpSession } from '../acp/host.ts';
 import { acpArgs, harnessByAgent, resolvedAcpBin } from '../cli/harnesses.ts';
 import { launchEnv, pluginInstalled } from '../cli/launch.ts';
-import { type Agent, agentLabel, agentSpec, AGENT_IDS } from '../core/agents.ts';
+import { type Agent, agentLabel, SESSION_MARKERS } from '../core/agents.ts';
 import { deliverLocal } from '../core/deliver.ts';
 import { sendRemote } from '../bridge/remote.ts';
 import { isOnline, knownDevices } from '../bridge/state.ts';
@@ -32,23 +32,6 @@ import {
   writeState,
 } from './spec.ts';
 
-/**
- * Variables that say which harness session a process belongs to. The started agent is a session of its own,
- * so it must not inherit the parent's: Claude's inbox socket would post its messages to the parent.
- */
-const SESSION_MARKERS = [
-  'CLAUDECODE',
-  'CLAUDE_CODE_ENTRYPOINT',
-  'CLAUDE_CODE_SSE_PORT',
-  'CLAUDE_CODE_MESSAGING_SOCKET',
-  'CLAUDE_CODE_MESSAGING_TOKEN',
-  'CLAUDE_PLUGIN_ROOT',
-  'CODEX_THREAD_ID',
-  'OPENCODE',
-  'TELEPATHY_AGENT_PID',
-  'TELEPATHY_NAME',
-  ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? []),
-];
 
 /**
  * How long the agent outlives its parent session. A Claude Code session's agents end with it, like its own

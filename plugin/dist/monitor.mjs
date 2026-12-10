@@ -42,8 +42,13 @@ function ensureDir(dir) {
 function writeJsonAtomic(file, value) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 function readJson(file) {
   try {
@@ -143,6 +148,7 @@ var SPECS = {
   openclaw: { id: "openclaw", label: "OpenClaw", names: ["openclaw"], script: /(^|[\s/])openclaw(\.mjs|\.js)?(\s|$)/ },
   pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
 };
+var agentSpec = (agent2) => SPECS[agent2];
 var agentLabel = (agent2) => SPECS[agent2].label;
 function agentFromEnv(env = process.env) {
   return AGENT_IDS.find((a) => SPECS[a].env?.some((name) => !!env[name]));
@@ -166,6 +172,19 @@ function isAgentProcess(agent2, comm, args, kernelName = () => void 0) {
   }
   return false;
 }
+var SESSION_MARKERS = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_PLUGIN_ROOT",
+  "CODEX_THREAD_ID",
+  "OPENCODE",
+  "TELEPATHY_AGENT_PID",
+  "TELEPATHY_NAME",
+  ...AGENT_IDS.flatMap((agent2) => agentSpec(agent2).env ?? [])
+];
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";

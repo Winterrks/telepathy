@@ -253,6 +253,78 @@ describe('bridge between two devices', () => {
       await client.close();
     }
   });
+
+  test("with this device's own bridge down, that is what a listing and a send say; a crashed or killed one comes back, one stopped with bridge stop doesn't", async () => {
+    // A crash: the process is gone and daemon.json, which a bridge that stops removes, is left behind.
+    await killAndWait(alpha.daemon!);
+    alpha.daemon = undefined;
+    const record = path.join(alpha.sb.home, 'bridge', 'daemon.json');
+    assert.ok(fs.existsSync(record));
+    const down = /This device's telepathy bridge is not running, so beta can't be reached from here\. `telepathy bridge start` starts it\./;
+    const qwen = agents[1] as ChildProcess & { pid: number };
+    const client = await connectServer(alpha.sb, 'qwen', qwen.pid, ROOT, undefined, { TELEPATHY_BRIDGE_REVIVE: '0' });
+    try {
+      const listing = toolText(await client.callTool({ name: 'list_peers', arguments: {} }));
+      assert.match(listing, down);
+      assert.doesNotMatch(listing, /beta .* is offline/);
+      const sent = toolText(await client.callTool({ name: 'send_message', arguments: { to: 'qwen:docs@beta', message: 'hello?' } }));
+      assert.match(sent, /^Message failed: This device's telepathy bridge is not running, so beta can't be reached from here\..* Nothing was sent\.$/);
+    } finally {
+      await client.close();
+    }
+    assert.match(cli(alpha.env, 'bridge', 'status').stdout, /beta · paired · not reachable while this device's bridge is stopped/);
+
+    // A server starting brings it back, on the port it ran on, without the session's markers.
+    const dir = path.join(alpha.sb.home, 'bridge');
+    const log = path.join(dir, 'daemon.log');
+    // As if the last change to the bridge folder and the last attempt were long ago (removing a file changes the folder).
+    const settle = () => {
+      fs.rmSync(path.join(dir, 'revive.json'), { force: true });
+      const old = new Date(Date.now() - 120_000);
+      fs.utimesSync(dir, old, old);
+    };
+    // The server passes its environment on, so it carries this device's bridge settings, as a real one would.
+    const reviving = { ...(alpha.env as Record<string, string>), TELEPATHY_AGENT_PID: String(qwen.pid), TELEPATHY_BRIDGE_REVIVE: '1' };
+    const revivedAfter = async (previous: number | undefined) => {
+      settle();
+      const server = await connectServer(alpha.sb, 'qwen', qwen.pid, ROOT, undefined, reviving);
+      try {
+        return await waitFor(() => {
+          const now = fs.existsSync(record) ? (JSON.parse(fs.readFileSync(record, 'utf8')) as { pid: number; port: number; listening: string[] }) : undefined;
+          return now && now.pid !== previous && now.listening.length ? now : undefined;
+        }, 60_000).catch((err: Error) => {
+          throw new Error(`${err.message}\n${fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-1500) : 'no daemon.log'}`);
+        });
+      } finally {
+        await server.close();
+      }
+    };
+    const crashed = (JSON.parse(fs.readFileSync(record, 'utf8')) as { pid: number }).pid;
+    const first = await revivedAfter(crashed);
+    assert.equal(first.port, alpha.port, 'on the port it ran on');
+    assert.match(fs.readFileSync(log, 'utf8'), /it should be running and is not/);
+    const environment = spawnSync('ps', ['-wwE', '-o', 'command=', '-p', String(first.pid)], { encoding: 'utf8' }).stdout;
+    assert.match(environment, /bridge run/);
+    assert.doesNotMatch(environment, /TELEPATHY_AGENT_PID=/, "the server's session markers stay with the server");
+
+    // Stopped by a signal, as a shutdown of the machine does: it comes back too.
+    process.kill(first.pid, 'SIGTERM');
+    await waitFor(() => (fs.existsSync(record) ? undefined : true), 10_000);
+    const second = await revivedAfter(first.pid);
+
+    // `telepathy bridge stop`: it stays stopped.
+    assert.equal(cli(alpha.env, 'bridge', 'stop').status, 0);
+    assert.equal(fs.existsSync(record), false);
+    assert.notEqual(second.pid, first.pid);
+    settle();
+    const after = await connectServer(alpha.sb, 'qwen', qwen.pid, ROOT, undefined, reviving);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(fs.existsSync(record), false, 'a bridge stopped with telepathy bridge stop is not started again');
+    } finally {
+      await after.close();
+    }
+  });
 });
 
 describe('a device that does not accept connections', () => {

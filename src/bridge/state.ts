@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Agent } from '../core/agents.ts';
 import { ensureDir, envDurationMs, readJson, stateDir, writeJsonAtomic } from '../core/paths.ts';
 import { slugify } from '../core/peers.ts';
+import { isSameProcess } from '../core/proc.ts';
 
 /**
  * Files the bridge keeps under `<state>/bridge`. The daemon writes `remote.json`; every telepathy process
@@ -16,6 +17,18 @@ const trustedFile = () => path.join(bridgeDir(), 'trusted.json');
 const hostsFile = () => path.join(bridgeDir(), 'hosts.json');
 const remoteFile = () => path.join(bridgeDir(), 'remote.json');
 export const daemonFile = () => path.join(bridgeDir(), 'daemon.json');
+/** Present while this device's bridge should run: written when one comes up, removed only by `telepathy bridge stop`. */
+export const keepRunningFile = () => path.join(bridgeDir(), 'keep-running.json');
+
+/**
+ * Whether this device's bridge runs: the process daemon.json names is still the one that wrote it. Without it the
+ * device list is only what the bridge last saw, so every other device reads as offline.
+ */
+export function bridgeAlive(): boolean {
+  const record = readJson<{ pid?: unknown; procStart?: unknown }>(daemonFile());
+  if (typeof record?.pid !== 'number') return false;
+  return isSameProcess(record.pid, typeof record.procStart === 'string' ? record.procStart : undefined);
+}
 export const eventsFile = () => path.join(bridgeDir(), 'events.jsonl');
 export const pairingDir = () => path.join(bridgeDir(), 'pairing');
 
