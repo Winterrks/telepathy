@@ -44,6 +44,10 @@ which is what wakes Claude. The Desktop app's Code tab, the VS Code extension, a
 export a socket, so idle wake there is the post. A stream-json host with no socket is still asked to start a one-shot
 `--once` waiter with Bash. Until that runs, the hooks hand messages over at the next prompt or when a turn ends.
 
+A Claude agent started with `start_agent` also takes messages after its next file, shell or MCP tool call, from the
+PostToolUse hook, whenever its own telepathy server is not posting them into Claude's inbox socket. Its host would
+otherwise hold them until the turn ends, which a long turn can stretch past the sender's wait.
+
 ## ListAgents and SendMessage
 
 Claude Code also sees the other agents' sessions in its built-in `ListAgents` and can reach them with its built-in

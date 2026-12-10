@@ -19,7 +19,10 @@ start_agent(harness: "codex", description: "Review auth changes", prompt: "Revie
   under the same delivery confirm as any message. Continue it with `send_message`; its next turn reports back the same way.
   A message to a Codex agent in the middle of a turn goes into that turn (codex-acp's `_session/steering`), so a long
   turn doesn't outlast the sender's wait. It counts once Codex's own log has it; if Codex drops it because the turn
-  ended first, it goes as the next prompt. Other harnesses get it when the running turn ends.
+  ended first, it goes as the next prompt. A Claude, Copilot, Cursor or Grok agent gets it from telepathy's hook after
+  its next tool call (for Claude, its file, shell and MCP tools), unless its own telepathy server is posting it into
+  Claude's inbox socket; it counts once that session's transcript shows it. Otherwise it arrives when the running turn
+  ends.
   Messages from its parent tell the subagent not to reply with `send_message`; if it still calls `send_message` to its
   parent during a turn, that text is held and included in the turn's final report instead of sent twice.
 - **Transcript:** `~/.telepathy/agents/<harness>-<name>/transcript.md`, with the task, each message it got, its text,

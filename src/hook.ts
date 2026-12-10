@@ -10,7 +10,7 @@ import { sendMessage } from './core/deliver.ts';
 import { unrefWakeTimers } from './core/wake.ts';
 import { guideText } from './core/guide.ts';
 import { listAgentsRow } from './core/listing.ts';
-import { claimInbox, formatForContext, hostedParent } from './core/messages.ts';
+import { claimInbox, formatForContext, hostedParent, isHosted } from './core/messages.ts';
 import { isRemoteAddress, remoteListings } from './bridge/remote.ts';
 import { noteTag } from './core/tags.ts';
 import { peerDir, readJson, writeJsonAtomic } from './core/paths.ts';
@@ -321,8 +321,12 @@ function touchedFilesNote(agent: Agent, agentPid: number, input: HookInput): str
   }
 }
 
-/** Claude PostToolUse on its file, search and Bash tools: the monitor delivers Claude's messages, so this only tracks files. */
-function files(agent: Agent, agentPid: number, input: HookInput): void {
+/**
+ * Claude PostToolUse on its file, search, Bash and MCP tools. The monitor or the inbox socket delivers Claude's
+ * messages, so this mostly tracks files. A hosted Claude takes its messages here when nothing else can mid-turn.
+ */
+async function files(agent: Agent, agentPid: number, input: HookInput): Promise<void> {
+  if (isHosted(idOf(agent, agentPid, input))) return await inbox(agent, agentPid, input, 'PostToolUse');
   const note = touchedFilesNote(agent, agentPid, input);
   if (note) reply(hookSpecificContext(note, 'PostToolUse'));
 }
@@ -346,7 +350,12 @@ async function inbox(agent: Agent, agentPid: number, input: HookInput, event: st
     agent === 'qwen' && /PostToolUse/i.test(event) && input.tool_name === NATIVE_TOOLS.qwen?.list
       ? nativeListingBlock('qwen', selfId)
       : undefined;
-  if (hasListener(selfId) || socketOwnsDelivery(selfId)) {
+  // A host (start_agent, telepathy run) is this session's listener, and it sends what arrives as its next prompt,
+  // after the running turn, which can outlast the sender's wait. After a tool call the hook hands it over sooner,
+  // and the host stands down once the inbox copy is gone. Not while the session's own server posts into Claude's
+  // inbox socket mid-turn, and not for Codex, whose host steers messages into the running turn.
+  const hostedMidTurn = /PostToolUse/i.test(event) && agent !== 'codex' && isHosted(selfId) && !claudeSocketArmed(selfId);
+  if (!hostedMidTurn && (hasListener(selfId) || socketOwnsDelivery(selfId))) {
     const parts = [listing ?? '', overlap ?? ''].filter(Boolean);
     if (parts.length) reply(shape.context(parts.join('\n\n'), event));
     return;
@@ -361,7 +370,9 @@ async function inbox(agent: Agent, agentPid: number, input: HookInput, event: st
   if (hostInjected?.size) rememberHostPrompt(selfId, hostInjected);
   const messages = claimInbox(selfId, hostInjected);
   if (messages.length) debugLog('hook', `${agent} ${event}: delivered ${messages.map((m) => m.id).join(', ')}`);
-  const parts = [listing ?? '', messages.length ? formatForContext(messages) : '', overlap ?? '', waiterReminder(agent, agentPid) ?? ''].filter(Boolean);
+  // A host wakes its session itself: the Bash waiter is for a stream-json Claude nothing else drives.
+  const wake = hostedMidTurn ? undefined : waiterReminder(agent, agentPid);
+  const parts = [listing ?? '', messages.length ? formatForContext(messages) : '', overlap ?? '', wake ?? ''].filter(Boolean);
   if (parts.length) reply(shape.context(parts.join('\n\n'), event));
 }
 
@@ -593,7 +604,7 @@ async function main(): Promise<void> {
   if (action === 'session-start') sessionStart(agent, agentPid, input);
   else if (action === 'inbox') await inbox(agent, agentPid, input, event ?? 'PostToolUse');
   else if (action === 'turn-end') turnEnd(agent, agentPid, input);
-  else if (action === 'files') files(agent, agentPid, input);
+  else if (action === 'files') await files(agent, agentPid, input);
   else if (action === 'status' && event === 'waiting') waiting(agent, agentPid, input);
   else if (action === 'list-agents' && agent === 'claude') listAgents(agentPid, input);
   else if (action === 'send-message') await interceptSendMessage(agent, agentPid, input);

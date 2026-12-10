@@ -216,6 +216,9 @@ if (args[0] === '--version') {
         });
       tool();
       tool('completed');
+      // FAKE_ACP_HOLD_MS: a long turn, as an agent at work has.
+      const hold = Number(process.env.FAKE_ACP_HOLD_MS || 0);
+      if (hold > 0) await new Promise((resolve) => setTimeout(resolve, hold));
       const turn = (turns = (turns ?? 0) + 1);
       chunk(`Final report ${turn}: `, 'agent_message_chunk', 'a2');
       chunk('all 12 auth tests pass.', 'agent_message_chunk', 'a2');

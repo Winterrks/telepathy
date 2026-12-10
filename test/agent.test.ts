@@ -227,6 +227,74 @@ describe('start_agent', () => {
     }
   });
 
+  test('a Claude agent in the middle of a long turn takes a message after its next tool call', async () => {
+    // Claude's plugin is installed, so the agent is the session Claude names, claude-<session id>, as in real use.
+    const plugins = path.join(sb.env.CLAUDE_CONFIG_DIR as string, 'plugins');
+    fs.mkdirSync(plugins, { recursive: true });
+    const installed = path.join(plugins, 'installed_plugins.json');
+    fs.writeFileSync(installed, JSON.stringify({ plugins: { 'telepathy@telepathy': [{ version: '0.9.0', installPath: plugins }] } }));
+    const claudeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-agent-claude-'));
+    const adapter = path.join(claudeBin, 'claude-agent-acp');
+    fs.writeFileSync(adapter, `#!/usr/bin/env node\nprocess.env.FAKE_ARGV0 = 'claude-agent-acp';\nimport(process.env.FAKE_HARNESS_FILE);\n`);
+    fs.chmodSync(adapter, 0o755);
+    const client = await connectServer(sb, 'qwen', parent.pid, ROOT, undefined, {
+      ...env({ FAKE_ACP_HOLD_MS: '8000', FAKE_ACP_SESSION_ID: 'lm-session' }),
+      PATH: `${claudeBin}${path.delimiter}${bin}${path.delimiter}${process.env.PATH}`,
+      TELEPATHY_CONFIRM_WAIT: '1',
+      TELEPATHY_CONFIRM_ABORT_MS: '7000',
+      TELEPATHY_CONFIRM_GRACE_MS: '300',
+      TELEPATHY_CONFIRM_POLL_MS: '25',
+    });
+    try {
+      const started = toolText(
+        await client.callTool({ name: 'start_agent', arguments: { harness: 'claude', description: 'Build landmarks', prompt: 'Build the landmarks.' } }),
+      );
+      assert.match(started, /^Started claude:build-landmarks \[claude-lm-session\]/);
+      const peer = path.join(sb.home, 'peers', 'claude-lm-session');
+      // The log is shared with the other tests here: this agent's prompts are the ones on its session.
+      const prompts = () => calls('session/prompt').filter((c) => c.params?.sessionId === 'lm-session');
+      await waitFor(() => (fs.existsSync(path.join(peer, 'hosted.json')) && prompts().length === 1 ? true : undefined), 15_000);
+
+      const sentAt = Date.now();
+      const sending = client.callTool({ name: 'send_message', arguments: { to: 'claude:build-landmarks', message: 'Close Blender when you are done.' } });
+      const id = await waitFor(() => {
+        const dir = path.join(peer, 'inbox');
+        const file = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => f.endsWith('.json')) : undefined;
+        return file?.replace(/\.json$/, '');
+      }, 10_000);
+
+      // Claude finishes a tool call. Its hook hands the message over, and Claude's transcript then shows it.
+      const claude = JSON.parse(fs.readFileSync(path.join(peer, 'session.json'), 'utf8')) as { pid: number };
+      const hook = runHook(sb, 'claude', claude.pid, 'files', {
+        session_id: 'lm-session',
+        cwd: ROOT,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'mcp__blender__execute_blender_code',
+        tool_input: { code: 'pass' },
+      });
+      const context = JSON.parse(hook.stdout).hookSpecificOutput.additionalContext as string;
+      assert.match(context, /Close Blender when you are done\./);
+      assert.ok(context.includes(`telepathy-id:${id}`));
+      const projects = path.join(sb.env.CLAUDE_CONFIG_DIR as string, 'projects', 'landmarks');
+      fs.mkdirSync(projects, { recursive: true });
+      fs.appendFileSync(path.join(projects, 'lm-session.jsonl'), JSON.stringify({ type: 'attachment', content: context }) + '\n');
+
+      assert.match(toolText(await sending), /^Message delivered to claude:build-landmarks/);
+      assert.ok(Date.now() - sentAt < 7000, 'inside the running turn, not after it');
+
+      // The host stands down: when the turn ends, the message does not go again as a prompt.
+      await waitFor(() => results().find((m) => m.kind === 'agent-result' && m.from.address === 'claude:build-landmarks'), 20_000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.equal(prompts().length, 1, 'only the task went as a prompt');
+      assert.match(fs.readFileSync(path.join(sb.home, 'agents', 'claude-build-landmarks', 'transcript.md'), 'utf8'), /## Message ·[^\n]*\n\n[^]*Close Blender when you are done\./);
+      toolText(await client.callTool({ name: 'stop_agent', arguments: { name: 'claude:build-landmarks' } }));
+    } finally {
+      await client.close();
+      fs.rmSync(installed, { force: true });
+      fs.rmSync(claudeBin, { recursive: true, force: true });
+    }
+  });
+
   test('a harness that exits on its own is reported to the parent, and a later send resumes it in its saved conversation', async () => {
     const client = await connectServer(sb, 'qwen', parent.pid, ROOT, undefined, env({ FAKE_ACP_EXIT_ON_PROMPT: '3' }));
     const stateFile = path.join(sb.home, 'agents', 'opencode-crash-early', 'state.json');

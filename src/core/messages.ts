@@ -234,6 +234,11 @@ function openTag(msg: Message, extra: Record<string, string> = {}): string {
 const closeTag = `</${PEER_MESSAGE_TAG}>`;
 
 /** If `peerId` is a `start_agent` subagent, the address of the parent session that started it. */
+/** Whether a host runs this session (`start_agent`, `telepathy run`) and sends what arrives as its next prompt. */
+export function isHosted(id: string | undefined): boolean {
+  return !!id && fs.existsSync(path.join(peerDir(id), 'hosted.json'));
+}
+
 export function hostedParent(id: string | undefined): string | undefined {
   if (!id) return undefined;
   const parent = readJson<{ parent?: unknown }>(path.join(peerDir(id), 'hosted.json'))?.parent;

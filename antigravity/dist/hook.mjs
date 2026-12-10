@@ -3274,6 +3274,9 @@ function openTag(msg, extra = {}) {
   return `<${PEER_MESSAGE_TAG} ${text}>`;
 }
 var closeTag = `</${PEER_MESSAGE_TAG}>`;
+function isHosted(id) {
+  return !!id && fs9.existsSync(path9.join(peerDir(id), "hosted.json"));
+}
 function hostedParent(id) {
   if (!id) return void 0;
   const parent = readJson(path9.join(peerDir(id), "hosted.json"))?.parent;
@@ -5403,7 +5406,8 @@ function touchedFilesNote(agent, agentPid, input) {
     return void 0;
   }
 }
-function files(agent, agentPid, input) {
+async function files(agent, agentPid, input) {
+  if (isHosted(idOf(agent, agentPid, input))) return await inbox(agent, agentPid, input, "PostToolUse");
   const note = touchedFilesNote(agent, agentPid, input);
   if (note) reply(hookSpecificContext(note, "PostToolUse"));
 }
@@ -5419,7 +5423,8 @@ async function inbox(agent, agentPid, input, event) {
   if (statusFromHooks(agent) || agent === "codex") writeStatus(selfId, "busy");
   const overlap = touchedFilesNote(agent, agentPid, input);
   const listing = agent === "qwen" && /PostToolUse/i.test(event) && input.tool_name === NATIVE_TOOLS.qwen?.list ? nativeListingBlock("qwen", selfId) : void 0;
-  if (hasListener(selfId) || socketOwnsDelivery(selfId)) {
+  const hostedMidTurn = /PostToolUse/i.test(event) && agent !== "codex" && isHosted(selfId) && !claudeSocketArmed(selfId);
+  if (!hostedMidTurn && (hasListener(selfId) || socketOwnsDelivery(selfId))) {
     const parts2 = [listing ?? "", overlap ?? ""].filter(Boolean);
     if (parts2.length) reply(shape.context(parts2.join("\n\n"), event));
     return;
@@ -5433,7 +5438,8 @@ async function inbox(agent, agentPid, input, event) {
   if (hostInjected?.size) rememberHostPrompt(selfId, hostInjected);
   const messages = claimInbox(selfId, hostInjected);
   if (messages.length) debugLog("hook", `${agent} ${event}: delivered ${messages.map((m) => m.id).join(", ")}`);
-  const parts = [listing ?? "", messages.length ? formatForContext(messages) : "", overlap ?? "", waiterReminder(agent, agentPid) ?? ""].filter(Boolean);
+  const wake = hostedMidTurn ? void 0 : waiterReminder(agent, agentPid);
+  const parts = [listing ?? "", messages.length ? formatForContext(messages) : "", overlap ?? "", wake ?? ""].filter(Boolean);
   if (parts.length) reply(shape.context(parts.join("\n\n"), event));
 }
 function endedNormally(input) {
@@ -5597,7 +5603,7 @@ async function main() {
   if (action === "session-start") sessionStart(agent, agentPid, input);
   else if (action === "inbox") await inbox(agent, agentPid, input, event ?? "PostToolUse");
   else if (action === "turn-end") turnEnd(agent, agentPid, input);
-  else if (action === "files") files(agent, agentPid, input);
+  else if (action === "files") await files(agent, agentPid, input);
   else if (action === "status" && event === "waiting") waiting(agent, agentPid, input);
   else if (action === "list-agents" && agent === "claude") listAgents2(agentPid, input);
   else if (action === "send-message") await interceptSendMessage(agent, agentPid, input);
