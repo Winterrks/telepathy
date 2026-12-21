@@ -1,5 +1,6 @@
 # Session dashboard and CLI
 
+Telepathy starts a local dashboard server automatically and keeps the browser closed.
 Run `telepathy web` to open the dashboard in your default browser. Choose a session to see its transcript
 and send a message. The arrow at the right of a row opens it in a separate tab. Use the sidebar to switch
 sessions, the title to see the folder and parent, and the plus menu to download the transcript or copy a
@@ -86,10 +87,21 @@ this device to start agents. Sessions started independently on the laptop stay p
 bridges on both devices for these commands.
 
 Use `telepathy web --no-open` or `telepathy web <agent> --no-open` to print a private local URL. Keep that
-URL out of shared messages and logs. `webui` and `open` also work in place of `web`. Run `telepathy web --stop`
-to shut down the local browser service. The agents keep running.
+URL out of shared messages and logs. `webui` and `open` also work in place of `web`.
 
-The dashboard server runs separately from the bridge and agents. Visible tabs refresh automatically.
-A background tab sends a keepalive every five minutes while the browser allows it to run. After 30 minutes
-without requests the server shuts down, even if agents are working. Run `telepathy web` to reopen it.
-See [Privacy and security](privacy-and-security.md) for what the host records.
+## When the dashboard runs
+
+The bridge, plugin servers, long-running monitors, sidecars and hosted agents share one server per
+`TELEPATHY_HOME`. Startup opens no browser tabs. Run `telepathy status` to see whether it is running.
+`telepathy web` opens the existing server or starts one on demand if you have no session open.
+
+Closing every browser tab leaves the server running as long as a Telepathy process is alive. If the
+server exits unexpectedly, a running host checks for it every 30 seconds and starts it again. Reopen
+the dashboard with `telepathy web` to get the new private URL after a restart.
+
+After the last host exits, the server can shut down after 30 minutes of inactivity. Visible tabs refresh
+automatically. A background tab sends a keepalive every five minutes while the browser allows it to run.
+
+`telepathy web --stop` explicitly pauses automatic startup and leaves the agents and bridge running.
+Open the dashboard again with `telepathy web`, a direct session link from the CLI, or a foreground launch
+to resume automatic startup. [Privacy and security](privacy-and-security.md) covers local access and storage.

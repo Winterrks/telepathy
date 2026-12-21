@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withoutSessionMarkers } from '../core/agents.ts';
-import { ensureDir, readJson, stateDir } from '../core/paths.ts';
+import { ensureDir, readJson, stateDir, writeJsonAtomic } from '../core/paths.ts';
+import { mcpChildEnv } from '../mcp-env.ts';
 import { isSameProcess } from '../core/proc.ts';
 import { sandboxSpawnBlock } from '../core/sandbox-launch.ts';
 
@@ -12,10 +13,15 @@ export interface WebHost {
   procStart?: string;
   port: number;
   key: string;
+  /** Absent on the initial 0.16.0 service, which only knew about browser activity. */
+  tracksOwners?: boolean;
 }
 
 export const webDir = () => path.join(stateDir(), 'web');
 export const webFile = () => path.join(webDir(), 'server.json');
+const pauseFile = () => path.join(webDir(), 'paused.json');
+export const webPaused = () => fs.existsSync(pauseFile());
+export const pauseWeb = () => writeJsonAtomic(pauseFile(), { at: new Date().toISOString() });
 export const origin = (host: WebHost) => `http://127.0.0.1:${host.port}`;
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -26,15 +32,23 @@ function running(): WebHost | undefined {
   return host;
 }
 
-export async function stopWeb(): Promise<string> {
+export function webStatus(): string {
   const host = running();
-  if (!host) return 'The web UI is already stopped.';
+  if (host) return `running locally (pid ${host.pid}) · open with telepathy web`;
+  return webPaused() ? 'paused · resume with telepathy web' : 'stopped';
+}
+
+export async function stopWeb(): Promise<string> {
+  // Set this before asking the server to stop so another runtime cannot immediately replace it.
+  pauseWeb();
+  const host = running();
+  if (!host) return 'The web UI is already stopped. Automatic startup is paused until telepathy web.';
   const response = await fetch(origin(host) + '/api/stop', {
     method: 'POST', headers: { authorization: `Bearer ${host.key}`, 'content-type': 'application/json' },
     body: '{}', redirect: 'error', signal: AbortSignal.timeout(3000),
   });
   if (!response.ok) throw new Error('The web UI did not confirm shutdown.');
-  return 'Stopped the web UI. The agents keep running.';
+  return 'Stopped the web UI. The agents keep running. Use telepathy web to resume automatic startup.';
 }
 
 /** A plugin installation has its own server entry, so foreground starts work without a global CLI. */
@@ -43,13 +57,17 @@ function serverArgs(): string[] {
   for (const file of [path.join(here, 'web.mjs'), path.join(here, 'main.ts')]) {
     if (fs.existsSync(file)) return [file];
   }
-  return [process.argv[1], 'web-host'];
+  return [path.resolve(process.argv[1]), 'web-host'];
 }
 
-async function ensureWeb(): Promise<WebHost> {
+export function ensureWeb(automatic: true): Promise<WebHost | undefined>;
+export function ensureWeb(automatic?: false): Promise<WebHost>;
+export async function ensureWeb(automatic = false): Promise<WebHost | undefined> {
+  if (!automatic && webPaused()) fs.rmSync(pauseFile(), { force: true });
   const lock = path.join(ensureDir(webDir()), 'launch');
   const deadline = Date.now() + 10_000;
   do {
+    if (automatic && webPaused()) return;
     const current = running();
     if (current) return current;
     try {
@@ -63,16 +81,28 @@ async function ensureWeb(): Promise<WebHost> {
       continue;
     }
     try {
+      if (automatic && webPaused()) return;
       const other = running();
       if (other) return other;
-      const child = spawn(process.execPath, serverArgs(), {
-        stdio: 'ignore', detached: true, env: withoutSessionMarkers(process.env),
+      // An in-process OpenCode plugin can be running in a bundled Bun executable. Launching
+      // process.execPath there would open another copy of the harness.
+      const node = process.versions.bun ? 'node' : process.execPath;
+      const home = path.resolve(stateDir());
+      const env = mcpChildEnv(withoutSessionMarkers(process.env));
+      env.TELEPATHY_HOME = home;
+      for (const name of ['CLAUDE_CONFIG_DIR', 'OPENCODE_DB']) {
+        const value = process.env[name];
+        if (value) env[name] = value;
+      }
+      const child = spawn(node, serverArgs(), {
+        stdio: 'ignore', detached: true, cwd: home, env,
       });
       let failure: Error | undefined;
       child.once('error', (err) => { failure = err; });
       child.unref();
       do {
         await delay(60);
+        if (automatic && webPaused()) return;
         if (failure) throw failure;
         if (child.exitCode !== null || child.signalCode) throw new Error('The Telepathy web server could not start.');
         const host = running();

@@ -15,6 +15,7 @@ import { listPeersTool, readMessagesTool, sendMessageTool, TOOLS, type ToolResul
 import { answerChild, listOptionsTool, setChildPermissions, setModelTool, startChild, stopChild } from './agent/commands.ts';
 import { appendTranscript, listHeadlessRecords } from './headless/peer.ts';
 import { startWakeFlusher } from './core/wake.ts';
+import { keepWebRunning } from './web/runtime.ts';
 
 startWakeFlusher();
 
@@ -254,6 +255,7 @@ const out = (r: ToolResult) => (r.isError ? `Error: ${r.text}` : r.text);
 const TelepathyPlugin = async ({ client, directory }: PluginInput) => {
   // A session telepathy started without itself, such as a permission reviewer (src/agent/reviewer.ts).
   if (process.env.TELEPATHY_DISABLED === '1') return {};
+  keepWebRunning();
   const agent: Agent = /kilo/i.test(path.basename(process.execPath)) ? 'kilo' : 'opencode';
   const pid = process.pid;
   let id = peerId(agent, pid);
@@ -622,6 +624,7 @@ const jsonSchema = (args: z.ZodRawShape) => z.toJSONSchema(z.object(args));
 
 async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
   if (process.env.TELEPATHY_DISABLED === '1') return async () => {};
+  const releaseWeb = keepWebRunning();
   const agent: Agent = 'opencode';
   const pid = process.pid;
   const directory = ctx.location.directory;
@@ -866,6 +869,7 @@ async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
   });
 
   return async () => {
+    releaseWeb();
     abort.abort();
     clearInterval(timer);
     for (const watcher of watchers.values()) watcher.close();

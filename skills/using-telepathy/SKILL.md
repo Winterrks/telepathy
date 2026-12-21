@@ -39,7 +39,8 @@ message each other.
 - **Handing a conversation to your user.** When they want to interact with a new agent, use `start_agent` with
   `foreground: true`. Include the task in `prompt`, or omit it if the user wants to type first. This opens the
   session in their browser on the calling device. For an existing ACP agent run `telepathy web <address>`.
-  `telepathy web` alone opens the dashboard. Use the address, never copy a private launch URL into chat.
+  Telepathy starts the local server automatically. `telepathy web` opens the dashboard in a browser and
+  `telepathy status` checks it without opening a tab. Use the address, never copy a private launch URL into chat.
   Your session remains the parent and continues to receive reports and permission requests.
 - **Subagents:** `start_agent` starts another coding agent (Codex, Claude Code, OpenCode, Copilot…) to do a
   self-contained task. It returns at once; each time that agent's turn ends, its final message arrives as a message

@@ -1,8 +1,8 @@
 import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);
 
 // src/monitor.ts
-import fs4 from "node:fs";
-import path7 from "node:path";
+import fs6 from "node:fs";
+import path9 from "node:path";
 
 // src/core/claude-socket.ts
 import path6 from "node:path";
@@ -26,6 +26,15 @@ function configuredEnv(name, env = process.env) {
   const value = env[name]?.trim();
   if (!value || UNEXPANDED.test(value)) return void 0;
   return value;
+}
+function envDurationMs(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return n;
 }
 function stateDir() {
   return configuredEnv("TELEPATHY_HOME") || path.join(os.homedir(), ".telepathy");
@@ -185,6 +194,11 @@ var SESSION_MARKERS = [
   "TELEPATHY_NAME",
   ...AGENT_IDS.flatMap((agent2) => agentSpec(agent2).env ?? [])
 ];
+function withoutSessionMarkers(env) {
+  const out = { ...env };
+  for (const name of SESSION_MARKERS) delete out[name];
+  return out;
+}
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";
@@ -444,6 +458,215 @@ function argvFlag(argv2, name) {
   return value && !value.startsWith("--") ? value : void 0;
 }
 
+// src/web/runtime.ts
+import crypto from "node:crypto";
+import fs5 from "node:fs";
+import path8 from "node:path";
+
+// src/web/launch.ts
+import { spawn as spawn2 } from "node:child_process";
+import fs4 from "node:fs";
+import path7 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// src/mcp-env.ts
+var FORWARDED_ENV = [
+  "TELEPATHY_HOME",
+  "TELEPATHY_AUTO_UPDATE",
+  "TELEPATHY_WEB_AUTOSTART",
+  "TELEPATHY_WEB_IDLE_MS",
+  "TELEPATHY_NAME",
+  "TELEPATHY_DEBUG",
+  "TELEPATHY_CODEX_BIN",
+  "TELEPATHY_LATEST_VERSION",
+  "TELEPATHY_VERSION_URL",
+  "TELEPATHY_CONFIRM_WAIT",
+  "TELEPATHY_CONFIRM_ABORT_MS",
+  "TELEPATHY_CONFIRM_GRACE_MS",
+  "TELEPATHY_CONFIRM_POLL_MS",
+  "TELEPATHY_WAKE_DEBOUNCE_MS",
+  "TELEPATHY_WAKE_DEBOUNCE_MAX_MS",
+  "TELEPATHY_TRANSCRIPT_DIR",
+  "TELEPATHY_HOLD_REPOST_DELAY_MS",
+  "TELEPATHY_MANAGED_SETTINGS_DIR",
+  "TELEPATHY_SOCKET_WAIT_MS",
+  "TELEPATHY_AUTO_UPDATE_ENTRY",
+  "TELEPATHY_CODEX_PROCS",
+  "TELEPATHY_PS_BIN",
+  // Set for a session telepathy starts without itself (a permission reviewer): its plugin server stays out.
+  "TELEPATHY_DISABLED",
+  "CODEX_HOME"
+];
+var MCP_ENV_EXACT = /* @__PURE__ */ new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "COPILOT_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_RUNTIME_DIR",
+  ...FORWARDED_ENV
+]);
+function mcpChildEnv(env) {
+  const out = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string" || !value) continue;
+    if (key.startsWith("TELEPATHY_") || MCP_ENV_EXACT.has(key)) out[key] = value;
+  }
+  return out;
+}
+
+// src/web/launch.ts
+var webDir = () => path7.join(stateDir(), "web");
+var webFile = () => path7.join(webDir(), "server.json");
+var pauseFile = () => path7.join(webDir(), "paused.json");
+var webPaused = () => fs4.existsSync(pauseFile());
+var origin = (host) => `http://127.0.0.1:${host.port}`;
+var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function running() {
+  const host = readJson(webFile());
+  if (!host || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535 || !/^[a-f0-9]{64}$/.test(host.key) || !isSameProcess(host.pid, host.procStart)) return void 0;
+  return host;
+}
+function serverArgs() {
+  const here = path7.dirname(fileURLToPath(import.meta.url));
+  for (const file of [path7.join(here, "web.mjs"), path7.join(here, "main.ts")]) {
+    if (fs4.existsSync(file)) return [file];
+  }
+  return [path7.resolve(process.argv[1]), "web-host"];
+}
+async function ensureWeb(automatic = false) {
+  if (!automatic && webPaused()) fs4.rmSync(pauseFile(), { force: true });
+  const lock = path7.join(ensureDir(webDir()), "launch");
+  const deadline = Date.now() + 1e4;
+  do {
+    if (automatic && webPaused()) return;
+    const current = running();
+    if (current) return current;
+    try {
+      fs4.mkdirSync(lock, { mode: 448 });
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() - (fs4.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 15e3) {
+        fs4.rmSync(lock, { recursive: true, force: true });
+      }
+      await delay(80);
+      continue;
+    }
+    try {
+      if (automatic && webPaused()) return;
+      const other = running();
+      if (other) return other;
+      const node = process.versions.bun ? "node" : process.execPath;
+      const home = path7.resolve(stateDir());
+      const env = mcpChildEnv(withoutSessionMarkers(process.env));
+      env.TELEPATHY_HOME = home;
+      for (const name of ["CLAUDE_CONFIG_DIR", "OPENCODE_DB"]) {
+        const value = process.env[name];
+        if (value) env[name] = value;
+      }
+      const child = spawn2(node, serverArgs(), {
+        stdio: "ignore",
+        detached: true,
+        cwd: home,
+        env
+      });
+      let failure;
+      child.once("error", (err) => {
+        failure = err;
+      });
+      child.unref();
+      do {
+        await delay(60);
+        if (automatic && webPaused()) return;
+        if (failure) throw failure;
+        if (child.exitCode !== null || child.signalCode) throw new Error("The Telepathy web server could not start.");
+        const host = running();
+        if (host) return host;
+      } while (Date.now() < deadline);
+    } finally {
+      fs4.rmSync(lock, { recursive: true, force: true });
+    }
+  } while (Date.now() < deadline);
+  throw new Error("Timed out starting the Telepathy web server.");
+}
+
+// src/web/runtime.ts
+var ownerDir = () => path8.join(webDir(), "owners");
+function automaticWebEnabled() {
+  return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
+}
+var registration;
+function keepWebRunning() {
+  if (!automaticWebEnabled()) return () => {
+  };
+  if (!registration) {
+    const file = path8.join(ownerDir(), `${process.pid}-${crypto.randomUUID()}.json`);
+    const owner = { pid: process.pid, start: procStart(process.pid) };
+    let launching = false;
+    let knownPid;
+    let nextLegacyPing = 0;
+    let closed = false;
+    const check = () => {
+      if (closed || launching) return;
+      try {
+        if (!fs5.existsSync(file)) writeJsonAtomic(file, owner);
+        if (webPaused()) return;
+        const host = readJson(webFile());
+        if (host && host.pid === knownPid && isAlive(host.pid) && (host.tracksOwners || Date.now() < nextLegacyPing)) return;
+        launching = true;
+        void ensureWeb(true).then(async (web) => {
+          knownPid = web?.pid;
+          if (!web || web.tracksOwners || closed) return;
+          const response = await fetch(origin(web) + "/api/ping", {
+            method: "POST",
+            headers: { authorization: `Bearer ${web.key}`, "content-type": "application/json" },
+            body: "{}",
+            redirect: "error",
+            signal: AbortSignal.timeout(3e3)
+          });
+          await response.body?.cancel();
+          if (response.ok) nextLegacyPing = Date.now() + Math.min(5 * 6e4, envDurationMs("TELEPATHY_WEB_IDLE_MS", 30 * 6e4) / 3);
+        }).catch(() => debugLog("web", "dashboard startup failed, will retry")).finally(() => {
+          launching = false;
+        });
+      } catch {
+        debugLog("web", "dashboard state unavailable, will retry");
+      }
+    };
+    const timer = setInterval(check, envDurationMs("TELEPATHY_WEB_CHECK_MS", 3e4)).unref();
+    const close = () => {
+      closed = true;
+      clearInterval(timer);
+      process.off("exit", close);
+      try {
+        fs5.unlinkSync(file);
+      } catch {
+      }
+      registration = void 0;
+    };
+    registration = { users: 0, close };
+    process.once("exit", close);
+    check();
+  }
+  const current = registration;
+  current.users++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--current.users === 0) current.close();
+  };
+}
+
 // src/monitor.ts
 if (process.env.TELEPATHY_DISABLED === "1") process.exit(0);
 var argv = process.argv.slice(2);
@@ -455,7 +678,7 @@ if (process.env.CLAUDE_CODE_MESSAGING_SOCKET && (rewake || !once)) {
 }
 var { agent, pid: agentPid } = findAgent(parseAgent(argvFlag(argv, "--agent")));
 var id = linkedPeerId(agent, agentPid) ?? peerId(agent, agentPid);
-var listenerFile2 = () => path7.join(peerDir(id), "listener.json");
+var listenerFile2 = () => path9.join(peerDir(id), "listener.json");
 var draining = false;
 function drain() {
   if (draining) return;
@@ -483,10 +706,10 @@ function ensureWatching() {
   }
   if (!isDeliveryOwner(id, agentPid)) return;
   ensureDir(inboxDir(id));
-  if (!fs4.existsSync(listenerFile2())) registerListener(agent, agentPid, id);
+  if (!fs6.existsSync(listenerFile2())) registerListener(agent, agentPid, id);
   if (watcher) return;
   try {
-    watcher = fs4.watch(inboxDir(id), () => drain());
+    watcher = fs6.watch(inboxDir(id), () => drain());
     watcher.on("error", () => {
       watcher?.close();
       watcher = void 0;
@@ -497,7 +720,7 @@ function ensureWatching() {
 }
 function stop(code = 0) {
   try {
-    if (readJson(listenerFile2())?.pid === process.pid) fs4.rmSync(listenerFile2(), { force: true });
+    if (readJson(listenerFile2())?.pid === process.pid) fs6.rmSync(listenerFile2(), { force: true });
   } catch {
   }
   process.exit(code);
@@ -508,6 +731,7 @@ function listenerHeldByOther() {
 }
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
 if (rewake && listenerHeldByOther()) process.exit(0);
+if (!once && !rewake) keepWebRunning();
 if (isDeliveryOwner(id, agentPid)) registerListener(agent, agentPid, id);
 ensureWatching();
 debugLog("monitor", `listening for ${id}`);

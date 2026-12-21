@@ -28,7 +28,8 @@ telepathy list-options --harness codex
 telepathy set-model codex:review --effort high
 ```
 
-The dashboard shows ACP sessions Telepathy launched. Each can have its own browser tab.
+The dashboard starts quietly with Telepathy. `telepathy web` opens it in your browser.
+Closing your tabs leaves the server running while Telepathy is active. Each hosted ACP session can have its own tab.
 With the bridge connected, the dashboard also shows agents you started from this device on allowed remote machines.
 
 See [Session dashboard and CLI](https://github.com/Winterrks/telepathy/blob/main/docs/behaviour/console.md)
@@ -57,6 +58,6 @@ before using `--apply`. The automatic 30-day check covers new Telepathy-created 
 More at [github.com/Winterrks/telepathy](https://github.com/Winterrks/telepathy), and how it all behaves in
 [docs/behaviour](https://github.com/Winterrks/telepathy/tree/main/docs/behaviour).
 
-The version matches the plugin (`0.16.0` until the plugin version changes). One number, so a CLI and the plugin it
+The version matches the plugin (`0.16.1` until the plugin version changes). One number, so a CLI and the plugin it
 updates are the same release. The plugin package in the repository root stays `telepathy` and `private`, which is
 what OpenCode installs from git; this package is the one published to npm.

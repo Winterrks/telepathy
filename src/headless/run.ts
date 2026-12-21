@@ -22,6 +22,7 @@ import {
   writeHeadlessRecord,
   type HeadlessRecord,
 } from './peer.ts';
+import { keepWebRunning } from '../web/runtime.ts';
 
 export interface HeadlessRun {
   agent: Agent;
@@ -129,6 +130,7 @@ export async function runHeadless(options: HeadlessRun): Promise<number> {
   };
 
   const plane = await openPlane(options, memory, writeLog);
+  const releaseWeb = keepWebRunning();
   const pluginPeer = options.pluginPeer === true;
   const hosted = pluginPeer
     ? { peerId, slug, address: `${options.agent}:${slug}` }
@@ -170,6 +172,7 @@ export async function runHeadless(options: HeadlessRun): Promise<number> {
     process.off('SIGTERM', shutdown);
     process.off('SIGINT', shutdown);
     stopPump();
+    releaseWeb();
     if (!pluginPeer) clearHosted(hosted.peerId);
     persist();
     log.end();

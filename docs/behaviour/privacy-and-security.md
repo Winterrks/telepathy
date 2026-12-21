@@ -9,7 +9,8 @@ What stays on your machine, what goes over the network and to whom, and what tel
 - **The [session dashboard](console.md) runs locally.** It listens on `127.0.0.1` on a random port and
   requires a private key for API calls. Keep the link printed by `web --no-open` private. The launch link
   carries the key in its fragment. The page removes that fragment and keeps the key in tab session storage.
-  The server record in `~/.telepathy/web` is readable by your OS user. The browser renders agent output as
+  Telepathy starts this server automatically. The server record and process registrations in
+  `~/.telepathy/web` are private to your OS user. `telepathy web --stop` pauses automatic startup. The browser renders agent output as
   text and loads no third-party content. Telepathy records hosted prompts, agent replies and tool titles under
   `agents/` for detached sessions and `acp-runs/` for direct terminal runs. These files can remain after a
   session ends. [Session history](history.md) explains the 30-day check, log compression and how a

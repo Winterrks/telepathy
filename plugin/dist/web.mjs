@@ -255,9 +255,9 @@ textarea::placeholder { color: var(--dim) }
 
 // src/web/server.ts
 import crypto9 from "node:crypto";
-import fs19 from "node:fs";
+import fs21 from "node:fs";
 import http from "node:http";
-import path20 from "node:path";
+import path21 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/paths.ts
@@ -564,7 +564,7 @@ import os3 from "node:os";
 import path4 from "node:path";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.0" : "0.0.0-dev";
+var VERSION = true ? "0.16.1" : "0.0.0-dev";
 
 // src/core/codex-launch.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -1310,6 +1310,8 @@ function resolvePeer(to, peers) {
 var FORWARDED_ENV = [
   "TELEPATHY_HOME",
   "TELEPATHY_AUTO_UPDATE",
+  "TELEPATHY_WEB_AUTOSTART",
+  "TELEPATHY_WEB_IDLE_MS",
   "TELEPATHY_NAME",
   "TELEPATHY_DEBUG",
   "TELEPATHY_CODEX_BIN",
@@ -2858,7 +2860,7 @@ async function control(entry, command) {
 }
 
 // src/agent/console.ts
-import fs18 from "node:fs";
+import fs19 from "node:fs";
 
 // src/core/deliver.ts
 import crypto8 from "node:crypto";
@@ -3100,32 +3102,32 @@ function knownDevices() {
 
 // src/bridge/client.ts
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path21, from, to) => `req ${path21} ${from}->${to}`;
-var responseAad = (path21, from, to, nonce) => `res ${path21} ${from}->${to} ${nonce}`;
+var requestAad = (path22, from, to) => `req ${path22} ${from}->${to}`;
+var responseAad = (path22, from, to, nonce) => `res ${path22} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path21, body, timeoutMs, signal) {
+async function call(target, path22, body, timeoutMs, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path21, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path22, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path21);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path22);
   const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path21}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path22}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path21, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path22, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply.error) throw Object.assign(new Error(reply.error), reverse && reply.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path21, self.id, target.id, wire.sealed.n), reply.sealed);
+    return open(key, responseAad(path22, self.id, target.id, wire.sealed.n), reply.sealed);
   }
   return reply.body;
 }
@@ -3458,25 +3460,29 @@ function wakeStatus(recipient, base, wake) {
 }
 
 // src/agent/tools.ts
-import fs17 from "node:fs";
+import fs18 from "node:fs";
 import path19 from "node:path";
 
 // src/web/launch.ts
+import fs17 from "node:fs";
 import path18 from "node:path";
 var webDir = () => path18.join(stateDir(), "web");
 var webFile = () => path18.join(webDir(), "server.json");
+var pauseFile = () => path18.join(webDir(), "paused.json");
+var webPaused = () => fs17.existsSync(pauseFile());
+var pauseWeb = () => writeJsonAtomic(pauseFile(), { at: (/* @__PURE__ */ new Date()).toISOString() });
 var origin = (host) => `http://127.0.0.1:${host.port}`;
 
 // src/agent/tools.ts
 function openPermission(dir) {
   let names;
   try {
-    names = fs17.readdirSync(permissionsDir(dir));
+    names = fs18.readdirSync(permissionsDir(dir));
   } catch {
     return void 0;
   }
   return names.filter((name) => name.endsWith(".json") && !name.endsWith(".answer.json")).map((name) => readJson(path19.join(permissionsDir(dir), name))).filter(
-    (request) => !!request && PERMISSION_ID.test(request.id) && !fs17.existsSync(permissionAnswerFile(dir, request.id)) && Date.now() - Date.parse(request.at) < permissionWaitMs()
+    (request) => !!request && PERMISSION_ID.test(request.id) && !fs18.existsSync(permissionAnswerFile(dir, request.id)) && Date.now() - Date.parse(request.at) < permissionWaitMs()
   ).sort((a, b) => a.at.localeCompare(b.at))[0];
 }
 
@@ -3493,7 +3499,7 @@ function sessionRow(entry) {
   const { dir, spec, state } = entry;
   let updatedAt = Date.parse(spec.createdAt);
   try {
-    updatedAt = fs18.statSync(transcriptFile(dir)).mtimeMs;
+    updatedAt = fs19.statSync(transcriptFile(dir)).mtimeMs;
   } catch {
   }
   const offer = state?.control && liveSettings(dir)?.offer;
@@ -3526,18 +3532,18 @@ function transcriptPart(dir, range) {
   if (before !== void 0 && after !== void 0) throw new Error("Specify a single transcript position.");
   let fd;
   try {
-    fd = fs18.openSync(transcriptFile(dir), fs18.constants.O_RDONLY | (fs18.constants.O_NOFOLLOW ?? 0));
+    fd = fs19.openSync(transcriptFile(dir), fs19.constants.O_RDONLY | (fs19.constants.O_NOFOLLOW ?? 0));
   } catch (e) {
     if (e.code === "ENOENT") return { start: 0, end: 0, size: 0, text: "" };
     throw new Error("Cannot open this transcript.");
   }
   try {
-    const { size } = fs18.fstatSync(fd);
+    const { size } = fs19.fstatSync(fd);
     const start = after !== void 0 && after <= size ? after : Math.max(0, Math.min(before ?? size, size) - PAGE);
     const end = Math.min(before ?? size, size, start + PAGE);
     if (end <= start) return { start, end: start, size, text: "" };
     const buf = Buffer.alloc(Math.min(size - start, end - start + 1));
-    const read = fs18.readSync(fd, buf, 0, buf.length, start);
+    const read = fs19.readSync(fd, buf, 0, buf.length, start);
     let lo = 0, hi = Math.min(end - start, read);
     if (after === void 0 || after > size) {
       while (lo < hi && (buf[lo] & 192) === 128) lo++;
@@ -3545,7 +3551,7 @@ function transcriptPart(dir, range) {
     while (hi > lo && hi < read && (buf[hi] & 192) === 128) hi--;
     return { start: start + lo, end: start + hi, size, text: buf.toString("utf8", lo, hi) };
   } finally {
-    fs18.closeSync(fd);
+    fs19.closeSync(fd);
   }
 }
 function sessionView(entry, range) {
@@ -3634,11 +3640,44 @@ async function sendCommand(id, command) {
   return target ? remote(target, { action: "control", key, command }, 12e4) : operatorCommand(entryFor(key), command);
 }
 
+// src/web/runtime.ts
+import fs20 from "node:fs";
+import path20 from "node:path";
+var ownerDir = () => path20.join(webDir(), "owners");
+function hasWebOwners() {
+  const dir = ownerDir();
+  let names;
+  try {
+    names = fs20.readdirSync(dir);
+  } catch {
+    return bridgeAlive();
+  }
+  let live = false;
+  for (const name of names) {
+    if (!/^\d+-[0-9a-f-]+\.json$/.test(name)) continue;
+    const file = path20.join(dir, name);
+    const owner = readJson(file);
+    if (!owner) continue;
+    if (isAlive(owner.pid)) {
+      const current = owner.start ? procStart(owner.pid) : void 0;
+      if (!current || owner.start === current) {
+        live = true;
+        continue;
+      }
+    }
+    try {
+      fs20.unlinkSync(file);
+    } catch {
+    }
+  }
+  return live || bridgeAlive();
+}
+
 // src/web/server.ts
 async function assets() {
   if (typeof define_TELEPATHY_WEB_default !== "undefined") return define_TELEPATHY_WEB_default;
-  const here = path20.dirname(fileURLToPath(import.meta.url));
-  const read = (file) => fs19.readFileSync(path20.join(here, file), "utf8");
+  const here = path21.dirname(fileURLToPath(import.meta.url));
+  const read = (file) => fs21.readFileSync(path21.join(here, file), "utf8");
   const esbuild = "esbuild";
   const { transform } = await import(esbuild);
   const app = await transform(read("client.ts"), { loader: "ts", target: "es2022" });
@@ -3663,7 +3702,7 @@ async function bodyOf(req) {
 }
 async function serveWeb() {
   const files = await assets();
-  const host = { pid: process.pid, procStart: procStart(process.pid), port: 0, key: crypto9.randomBytes(32).toString("hex") };
+  const host = { pid: process.pid, procStart: procStart(process.pid), port: 0, key: crypto9.randomBytes(32).toString("hex"), tracksOwners: true };
   let used = Date.now();
   let active = 0;
   const server = http.createServer({ requestTimeout: 15e3, headersTimeout: 8e3 }, async (req, res) => {
@@ -3710,6 +3749,7 @@ async function serveWeb() {
           return json(result.ok ? 200 : 400, result);
         }
         case "/api/stop":
+          pauseWeb();
           json(200, { ok: true });
           shutdown();
           return;
@@ -3723,18 +3763,21 @@ async function serveWeb() {
     }
   });
   const shutdown = () => {
-    if (readJson(webFile())?.key === host.key) fs19.rmSync(webFile(), { force: true });
+    if (readJson(webFile())?.key === host.key) fs21.rmSync(webFile(), { force: true });
     server.close();
     server.closeIdleConnections();
   };
   server.listen(0, "127.0.0.1", () => {
     const address = server.address();
-    if (!address || typeof address === "string") return shutdown();
+    if (!address || typeof address === "string" || webPaused()) return shutdown();
     host.port = address.port;
     writeJsonAtomic(webFile(), host);
     const idle = envDurationMs("TELEPATHY_WEB_IDLE_MS", 30 * 6e4);
     setInterval(() => {
-      if (!active && Date.now() - used > idle) shutdown();
+      const current = readJson(webFile());
+      if (current && current.key !== host.key) return shutdown();
+      if (active || hasWebOwners()) used = Date.now();
+      else if (Date.now() - used >= idle) shutdown();
     }, Math.min(idle, 3e4)).unref();
   });
   process.once("SIGINT", shutdown);

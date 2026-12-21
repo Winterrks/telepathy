@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { envDurationMs, readJson, writeJsonAtomic } from '../core/paths.ts';
 import { procStart } from '../core/proc.ts';
 import { listSessions, sendCommand, viewSession } from '../bridge/console.ts';
-import { origin, webFile, type WebHost } from './launch.ts';
+import { hasWebOwners } from './runtime.ts';
+import { origin, pauseWeb, webFile, webPaused, type WebHost } from './launch.ts';
 
 type Assets = Record<string, [string, string]>;
 declare const __TELEPATHY_WEB__: Assets;
@@ -42,7 +43,7 @@ async function bodyOf(req: http.IncomingMessage) {
 
 export async function serveWeb(): Promise<void> {
   const files = await assets();
-  const host: WebHost = { pid: process.pid, procStart: procStart(process.pid), port: 0, key: crypto.randomBytes(32).toString('hex') };
+  const host: WebHost = { pid: process.pid, procStart: procStart(process.pid), port: 0, key: crypto.randomBytes(32).toString('hex'), tracksOwners: true };
   let used = Date.now();
   let active = 0;
   const server = http.createServer({ requestTimeout: 15_000, headersTimeout: 8000 }, async (req, res) => {
@@ -90,6 +91,7 @@ export async function serveWeb(): Promise<void> {
           return json(result.ok ? 200 : 400, result);
         }
         case '/api/stop':
+          pauseWeb();
           json(200, { ok: true });
           shutdown();
           return;
@@ -106,12 +108,16 @@ export async function serveWeb(): Promise<void> {
   };
   server.listen(0, '127.0.0.1', () => {
     const address = server.address();
-    if (!address || typeof address === 'string') return shutdown();
+    if (!address || typeof address === 'string' || webPaused()) return shutdown();
     host.port = address.port;
     writeJsonAtomic(webFile(), host);
     const idle = envDurationMs('TELEPATHY_WEB_IDLE_MS', 30 * 60_000);
     setInterval(() => {
-      if (!active && Date.now() - used > idle) shutdown();
+      // Browser inactivity only counts while there is no Telepathy process to keep the service up.
+      const current = readJson<WebHost>(webFile());
+      if (current && current.key !== host.key) return shutdown();
+      if (active || hasWebOwners()) used = Date.now();
+      else if (Date.now() - used >= idle) shutdown();
     }, Math.min(idle, 30_000)).unref();
   });
   process.once('SIGINT', shutdown);

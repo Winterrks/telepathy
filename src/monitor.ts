@@ -7,6 +7,7 @@ import { ensureDir, inboxDir, peerDir, readJson } from './core/paths.ts';
 import { isDeliveryOwner, linkedPeerId, peerId, registerListener } from './core/peers.ts';
 import { argvFlag } from './core/argv.ts';
 import { findAgent, isAlive, isSameProcess, parseAgent } from './core/proc.ts';
+import { keepWebRunning } from './web/runtime.ts';
 
 /**
  * Claude Code plugin monitor. Claude Code runs it for the whole session and turns every stdout line into a
@@ -98,6 +99,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal
 
 // A second rewake hook (the next prompt, or Stop) must not replace the waiter that is already blocked on the inbox.
 if (rewake && listenerHeldByOther()) process.exit(0);
+if (!once && !rewake) keepWebRunning();
 if (isDeliveryOwner(id, agentPid)) registerListener(agent, agentPid, id);
 ensureWatching();
 debugLog('monitor', `listening for ${id}`);

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { claimInbox, deliveryBlocked, formatAsUserTurn, type Message, withdrawEverywhere } from './core/messages.ts';
 import { archiveDir, configuredEnv, ensureDir, envDurationMs, inboxDir, peersDir, readJson } from './core/paths.ts';
 import { registerListener, type SessionRecord } from './core/peers.ts';
+import { keepWebRunning } from './web/runtime.ts';
 
 /**
  * Antigravity App sidecar. Antigravity starts it from `sidecars/telepathy-wake` and puts `agentapi` on PATH.
@@ -193,6 +194,7 @@ export async function pollSidecar(
 }
 
 async function main(): Promise<void> {
+  keepWebRunning();
   for (;;) {
     // Do not await. A hung push stays in `inflight`; the next tick still dispatches every other conversation.
     void pollSidecar(process.env, true).catch(() => {

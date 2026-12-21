@@ -11,6 +11,8 @@
       "env_vars": [
         "TELEPATHY_HOME",
         "TELEPATHY_AUTO_UPDATE",
+        "TELEPATHY_WEB_AUTOSTART",
+        "TELEPATHY_WEB_IDLE_MS",
         "TELEPATHY_NAME",
         "TELEPATHY_DEBUG",
         "TELEPATHY_CODEX_BIN",

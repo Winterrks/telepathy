@@ -55,6 +55,7 @@ import {
 } from './state.ts';
 import { isTailscaleIp, sameTailnetUser, type Tailnet, tailnet } from './tailscale.ts';
 import { type BridgeInfo, isVersion, parseBridgeInfo, restartWaitMs, watchInstall } from './update.ts';
+import { keepWebRunning } from '../web/runtime.ts';
 
 export interface BridgeSettings {
   lan: boolean;
@@ -1184,6 +1185,7 @@ export async function runDaemon(): Promise<number> {
     stopLoops();
     return 0;
   }
+  const releaseWeb = keepWebRunning();
   console.log(
     `telepathy bridge: ${self.name} (${self.id}) listening on ${[...servers.keys()].map((a) => `${a}:${port}`).join(', ')}`,
   );
@@ -1194,5 +1196,6 @@ export async function runDaemon(): Promise<number> {
     console.error(`telepathy bridge: ${(err as Error).message}`);
   }
 
-  return await finished;
+  try { return await finished; }
+  finally { releaseWeb(); }
 }

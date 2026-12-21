@@ -1,10 +1,10 @@
 import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);
 
 // src/grokbot/cli.ts
-import { spawn as spawn4 } from "node:child_process";
-import fs19 from "node:fs";
+import { spawn as spawn5 } from "node:child_process";
+import fs21 from "node:fs";
 import os10 from "node:os";
-import path20 from "node:path";
+import path22 from "node:path";
 
 // src/core/agents.ts
 var AGENT_IDS = [
@@ -86,6 +86,11 @@ var SESSION_MARKERS = [
   "TELEPATHY_NAME",
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
 ];
+function withoutSessionMarkers(env) {
+  const out = { ...env };
+  for (const name of SESSION_MARKERS) delete out[name];
+  return out;
+}
 
 // src/core/claude-socket.ts
 import fs12 from "node:fs";
@@ -324,7 +329,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.0" : "0.0.0-dev";
+var VERSION = true ? "0.16.1" : "0.0.0-dev";
 
 // src/core/codex-daemon.ts
 function clientFrame(text) {
@@ -3029,32 +3034,32 @@ var preview = (body) => safeName(body, "", 160);
 
 // src/bridge/client.ts
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path21, from, to) => `req ${path21} ${from}->${to}`;
-var responseAad = (path21, from, to, nonce) => `res ${path21} ${from}->${to} ${nonce}`;
+var requestAad = (path23, from, to) => `req ${path23} ${from}->${to}`;
+var responseAad = (path23, from, to, nonce) => `res ${path23} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path21, body, timeoutMs, signal) {
+async function call(target, path23, body, timeoutMs, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path21, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path23, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path21);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path23);
   const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path21}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path23}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path21, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path23, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply.error) throw Object.assign(new Error(reply.error), reverse && reply.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path21, self.id, target.id, wire.sealed.n), reply.sealed);
+    return open(key, responseAad(path23, self.id, target.id, wire.sealed.n), reply.sealed);
   }
   return reply.body;
 }
@@ -3374,10 +3379,10 @@ function looseConfigs() {
 }
 
 // src/grokbot/host.ts
-import fs18 from "node:fs";
+import fs20 from "node:fs";
 import os9 from "node:os";
-import path19 from "node:path";
-import { fileURLToPath } from "node:url";
+import path21 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/cli/harnesses.ts
 import { execFileSync as execFileSync4 } from "node:child_process";
@@ -3560,6 +3565,215 @@ function onPath(cmd, env = process.env) {
   }
 }
 
+// src/web/runtime.ts
+import crypto7 from "node:crypto";
+import fs19 from "node:fs";
+import path20 from "node:path";
+
+// src/web/launch.ts
+import { spawn as spawn4 } from "node:child_process";
+import fs18 from "node:fs";
+import path19 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// src/mcp-env.ts
+var FORWARDED_ENV = [
+  "TELEPATHY_HOME",
+  "TELEPATHY_AUTO_UPDATE",
+  "TELEPATHY_WEB_AUTOSTART",
+  "TELEPATHY_WEB_IDLE_MS",
+  "TELEPATHY_NAME",
+  "TELEPATHY_DEBUG",
+  "TELEPATHY_CODEX_BIN",
+  "TELEPATHY_LATEST_VERSION",
+  "TELEPATHY_VERSION_URL",
+  "TELEPATHY_CONFIRM_WAIT",
+  "TELEPATHY_CONFIRM_ABORT_MS",
+  "TELEPATHY_CONFIRM_GRACE_MS",
+  "TELEPATHY_CONFIRM_POLL_MS",
+  "TELEPATHY_WAKE_DEBOUNCE_MS",
+  "TELEPATHY_WAKE_DEBOUNCE_MAX_MS",
+  "TELEPATHY_TRANSCRIPT_DIR",
+  "TELEPATHY_HOLD_REPOST_DELAY_MS",
+  "TELEPATHY_MANAGED_SETTINGS_DIR",
+  "TELEPATHY_SOCKET_WAIT_MS",
+  "TELEPATHY_AUTO_UPDATE_ENTRY",
+  "TELEPATHY_CODEX_PROCS",
+  "TELEPATHY_PS_BIN",
+  // Set for a session telepathy starts without itself (a permission reviewer): its plugin server stays out.
+  "TELEPATHY_DISABLED",
+  "CODEX_HOME"
+];
+var MCP_ENV_EXACT = /* @__PURE__ */ new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "COPILOT_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_RUNTIME_DIR",
+  ...FORWARDED_ENV
+]);
+function mcpChildEnv(env) {
+  const out = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string" || !value) continue;
+    if (key.startsWith("TELEPATHY_") || MCP_ENV_EXACT.has(key)) out[key] = value;
+  }
+  return out;
+}
+
+// src/web/launch.ts
+var webDir = () => path19.join(stateDir(), "web");
+var webFile = () => path19.join(webDir(), "server.json");
+var pauseFile = () => path19.join(webDir(), "paused.json");
+var webPaused = () => fs18.existsSync(pauseFile());
+var origin = (host) => `http://127.0.0.1:${host.port}`;
+var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function running() {
+  const host = readJson(webFile());
+  if (!host || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535 || !/^[a-f0-9]{64}$/.test(host.key) || !isSameProcess(host.pid, host.procStart)) return void 0;
+  return host;
+}
+function serverArgs() {
+  const here = path19.dirname(fileURLToPath(import.meta.url));
+  for (const file of [path19.join(here, "web.mjs"), path19.join(here, "main.ts")]) {
+    if (fs18.existsSync(file)) return [file];
+  }
+  return [path19.resolve(process.argv[1]), "web-host"];
+}
+async function ensureWeb(automatic = false) {
+  if (!automatic && webPaused()) fs18.rmSync(pauseFile(), { force: true });
+  const lock = path19.join(ensureDir(webDir()), "launch");
+  const deadline = Date.now() + 1e4;
+  do {
+    if (automatic && webPaused()) return;
+    const current = running();
+    if (current) return current;
+    try {
+      fs18.mkdirSync(lock, { mode: 448 });
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() - (fs18.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 15e3) {
+        fs18.rmSync(lock, { recursive: true, force: true });
+      }
+      await delay(80);
+      continue;
+    }
+    try {
+      if (automatic && webPaused()) return;
+      const other = running();
+      if (other) return other;
+      const node = process.versions.bun ? "node" : process.execPath;
+      const home = path19.resolve(stateDir());
+      const env = mcpChildEnv(withoutSessionMarkers(process.env));
+      env.TELEPATHY_HOME = home;
+      for (const name of ["CLAUDE_CONFIG_DIR", "OPENCODE_DB"]) {
+        const value = process.env[name];
+        if (value) env[name] = value;
+      }
+      const child = spawn4(node, serverArgs(), {
+        stdio: "ignore",
+        detached: true,
+        cwd: home,
+        env
+      });
+      let failure;
+      child.once("error", (err) => {
+        failure = err;
+      });
+      child.unref();
+      do {
+        await delay(60);
+        if (automatic && webPaused()) return;
+        if (failure) throw failure;
+        if (child.exitCode !== null || child.signalCode) throw new Error("The Telepathy web server could not start.");
+        const host = running();
+        if (host) return host;
+      } while (Date.now() < deadline);
+    } finally {
+      fs18.rmSync(lock, { recursive: true, force: true });
+    }
+  } while (Date.now() < deadline);
+  throw new Error("Timed out starting the Telepathy web server.");
+}
+
+// src/web/runtime.ts
+var ownerDir = () => path20.join(webDir(), "owners");
+function automaticWebEnabled() {
+  return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
+}
+var registration;
+function keepWebRunning() {
+  if (!automaticWebEnabled()) return () => {
+  };
+  if (!registration) {
+    const file = path20.join(ownerDir(), `${process.pid}-${crypto7.randomUUID()}.json`);
+    const owner = { pid: process.pid, start: procStart(process.pid) };
+    let launching = false;
+    let knownPid;
+    let nextLegacyPing = 0;
+    let closed = false;
+    const check = () => {
+      if (closed || launching) return;
+      try {
+        if (!fs19.existsSync(file)) writeJsonAtomic(file, owner);
+        if (webPaused()) return;
+        const host = readJson(webFile());
+        if (host && host.pid === knownPid && isAlive(host.pid) && (host.tracksOwners || Date.now() < nextLegacyPing)) return;
+        launching = true;
+        void ensureWeb(true).then(async (web) => {
+          knownPid = web?.pid;
+          if (!web || web.tracksOwners || closed) return;
+          const response = await fetch(origin(web) + "/api/ping", {
+            method: "POST",
+            headers: { authorization: `Bearer ${web.key}`, "content-type": "application/json" },
+            body: "{}",
+            redirect: "error",
+            signal: AbortSignal.timeout(3e3)
+          });
+          await response.body?.cancel();
+          if (response.ok) nextLegacyPing = Date.now() + Math.min(5 * 6e4, envDurationMs("TELEPATHY_WEB_IDLE_MS", 30 * 6e4) / 3);
+        }).catch(() => debugLog("web", "dashboard startup failed, will retry")).finally(() => {
+          launching = false;
+        });
+      } catch {
+        debugLog("web", "dashboard state unavailable, will retry");
+      }
+    };
+    const timer2 = setInterval(check, envDurationMs("TELEPATHY_WEB_CHECK_MS", 3e4)).unref();
+    const close = () => {
+      closed = true;
+      clearInterval(timer2);
+      process.off("exit", close);
+      try {
+        fs19.unlinkSync(file);
+      } catch {
+      }
+      registration = void 0;
+    };
+    registration = { users: 0, close };
+    process.once("exit", close);
+    check();
+  }
+  const current = registration;
+  current.users++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--current.users === 0) current.close();
+  };
+}
+
 // src/grokbot/host.ts
 var debounceMs = () => envDurationMs("TELEPATHY_GROKBOT_DEBOUNCE_MS", 400);
 var debounceMaxMs = () => envDurationMs("TELEPATHY_GROKBOT_DEBOUNCE_MAX_MS", 1500);
@@ -3600,22 +3814,22 @@ async function postContext(config, context) {
 }
 var scrub2 = (text, key) => (key.length >= 4 ? text.split(key).join("[key]") : text).slice(0, 300);
 function grokbotArgv() {
-  const here = path19.dirname(fileURLToPath(import.meta.url));
-  for (const file of [path19.join(here, "grokbot.mjs"), path19.join(here, "..", "grokbot-main.ts")]) {
-    if (fs18.existsSync(file)) return [process.execPath, ...process.execArgv, file];
+  const here = path21.dirname(fileURLToPath2(import.meta.url));
+  for (const file of [path21.join(here, "grokbot.mjs"), path21.join(here, "..", "grokbot-main.ts")]) {
+    if (fs20.existsSync(file)) return [process.execPath, ...process.execArgv, file];
   }
   return [process.execPath, ...process.execArgv, process.argv[1] ?? "", "grokbot"];
 }
 var shellQuote = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
 function takeLock(slug) {
-  const file = path19.join(ensureDir(grokbotDir()), `${slug}.lock`);
+  const file = path21.join(ensureDir(grokbotDir()), `${slug}.lock`);
   for (let tries = 0; tries < 2; tries++) {
     try {
-      fs18.writeFileSync(file, JSON.stringify({ pid: process.pid, procStart: procStart(process.pid) }), { flag: "wx", mode: 384 });
+      fs20.writeFileSync(file, JSON.stringify({ pid: process.pid, procStart: procStart(process.pid) }), { flag: "wx", mode: 384 });
       return () => {
         try {
-          const held = JSON.parse(fs18.readFileSync(file, "utf8"));
-          if (held.pid === process.pid) fs18.rmSync(file, { force: true });
+          const held = JSON.parse(fs20.readFileSync(file, "utf8"));
+          if (held.pid === process.pid) fs20.rmSync(file, { force: true });
         } catch {
         }
       };
@@ -3623,12 +3837,12 @@ function takeLock(slug) {
       if (err.code !== "EEXIST") return void 0;
       let held = {};
       try {
-        held = JSON.parse(fs18.readFileSync(file, "utf8"));
+        held = JSON.parse(fs20.readFileSync(file, "utf8"));
       } catch {
         return void 0;
       }
       if (typeof held.pid === "number" && isSameProcess(held.pid, held.procStart)) return void 0;
-      fs18.rmSync(file, { force: true });
+      fs20.rmSync(file, { force: true });
     }
   }
   return void 0;
@@ -3650,8 +3864,8 @@ function contextFor(config, messages, cli = cliCommand()) {
   return [note, ...turns].join("\n\n");
 }
 function appendTranscript(peerId2, text) {
-  const file = path19.join(ensureDir(peerDir(peerId2)), "delivery-transcript.jsonl");
-  fs18.appendFileSync(file, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), text }) + "\n");
+  const file = path21.join(ensureDir(peerDir(peerId2)), "delivery-transcript.jsonl");
+  fs20.appendFileSync(file, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), text }) + "\n");
 }
 async function runGrokbotHost(slug) {
   const initial = readConfig(slug);
@@ -3668,15 +3882,16 @@ async function runGrokbotHost(slug) {
     return 1;
   }
   const logFile = headlessLogPath("grok", slug);
-  ensureDir(path19.dirname(logFile));
+  ensureDir(path21.dirname(logFile));
   const log = (line) => {
     try {
-      fs18.appendFileSync(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
+      fs20.appendFileSync(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
 `, { mode: 384 });
     } catch {
     }
   };
   const cwd = process.cwd();
+  const releaseWeb = keepWebRunning();
   const hosted = registerHostedPeer("grok", cwd, initial.slug);
   writeHeadlessRecord({
     name: initial.name,
@@ -3692,12 +3907,12 @@ async function runGrokbotHost(slug) {
   const cli = cliCommand();
   log(`up as ${hosted.address} [${hosted.peerId}], posting to ${new URL(initial.url).host}`);
   const done = /* @__PURE__ */ new Set();
-  let running = false;
+  let running2 = false;
   let failures = 0;
   let retryAt = 0;
   const tick = async () => {
-    if (running || Date.now() < retryAt) return;
-    running = true;
+    if (running2 || Date.now() < retryAt) return;
+    running2 = true;
     try {
       const config = readConfig(slug);
       if (!config) {
@@ -3705,8 +3920,8 @@ async function runGrokbotHost(slug) {
         stop();
         return;
       }
-      const pendingFile = (msg) => path19.join(inboxDir(hosted.peerId), `${msg.id}.json`);
-      const waiting = pendingMessages(hosted.peerId).filter((msg) => !done.has(msg.id) && fs18.existsSync(pendingFile(msg)));
+      const pendingFile = (msg) => path21.join(inboxDir(hosted.peerId), `${msg.id}.json`);
+      const waiting = pendingMessages(hosted.peerId).filter((msg) => !done.has(msg.id) && fs20.existsSync(pendingFile(msg)));
       if (!waiting.length) return;
       const times = waiting.map((msg) => Date.parse(msg.sentAt)).filter(Number.isFinite);
       const now = Date.now();
@@ -3719,7 +3934,7 @@ async function runGrokbotHost(slug) {
         batch.push(msg);
         size += cost;
       }
-      const live = batch.filter((msg) => fs18.existsSync(pendingFile(msg)));
+      const live = batch.filter((msg) => fs20.existsSync(pendingFile(msg)));
       if (!live.length) return;
       const context = contextFor(config, live, cli);
       const result = await postContext(config, context);
@@ -3732,15 +3947,15 @@ async function runGrokbotHost(slug) {
       failures = 0;
       for (const msg of live) {
         done.add(msg.id);
-        if (fs18.existsSync(path19.join(withdrawnDir(hosted.peerId), `${msg.id}.json`))) continue;
+        if (fs20.existsSync(path21.join(withdrawnDir(hosted.peerId), `${msg.id}.json`))) continue;
         appendTranscript(hosted.peerId, formatAsUserTurn(msg));
-        if (fs18.existsSync(pendingFile(msg))) archiveSettled(hosted.peerId, msg.id);
+        if (fs20.existsSync(pendingFile(msg))) archiveSettled(hosted.peerId, msg.id);
       }
       log(`delivered ${live.map((m) => m.id).join(",")} in one run${result.runId ? ` ${result.runId}` : ""} (HTTP ${result.status}, ${result.ms}ms)`);
     } catch (err) {
       log(`error: ${err.message}`);
     } finally {
-      running = false;
+      running2 = false;
     }
   };
   const timer2 = setInterval(() => void tick(), 100);
@@ -3758,6 +3973,7 @@ async function runGrokbotHost(slug) {
   } finally {
     process.off("SIGTERM", stop);
     process.off("SIGINT", stop);
+    releaseWeb();
     clearHosted(hosted.peerId);
     notePeerExit(hosted.peerId);
     unlock();
@@ -3829,12 +4045,12 @@ async function startHost(slug) {
   const pid = hostRunning(slug);
   if (pid) return { ok: true, text: `grok:${slug} is already running (pid ${pid}).` };
   const logFile = headlessLogPath("grok", slug);
-  fs19.mkdirSync(path20.dirname(logFile), { recursive: true, mode: 448 });
-  const out = fs19.openSync(logFile, "a", 384);
+  fs21.mkdirSync(path22.dirname(logFile), { recursive: true, mode: 448 });
+  const out = fs21.openSync(logFile, "a", 384);
   const [cmd, ...args] = grokbotArgv();
   const home = os10.homedir();
-  const child = spawn4(cmd, [...args, "host", slug], {
-    cwd: fs19.existsSync(home) ? home : stateDir(),
+  const child = spawn5(cmd, [...args, "host", slug], {
+    cwd: fs21.existsSync(home) ? home : stateDir(),
     detached: true,
     stdio: ["ignore", out, out],
     env: process.env
@@ -3842,7 +4058,7 @@ async function startHost(slug) {
   let spawnError;
   child.on("error", (err) => spawnError = err.message);
   child.unref();
-  fs19.closeSync(out);
+  fs21.closeSync(out);
   const deadline = Date.now() + 1e4;
   while (Date.now() < deadline) {
     const record = readHeadlessRecord("grok", slug);

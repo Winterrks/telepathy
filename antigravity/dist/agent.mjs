@@ -1,9 +1,9 @@
 import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);
 
 // src/agent/host.ts
-import crypto10 from "node:crypto";
-import fs25 from "node:fs";
-import path28 from "node:path";
+import crypto11 from "node:crypto";
+import fs27 from "node:fs";
+import path30 from "node:path";
 
 // src/acp/host.ts
 import { spawn as spawn6 } from "node:child_process";
@@ -536,7 +536,7 @@ function withoutSessionMarkers(env) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.16.0" : "0.0.0-dev";
+var VERSION = true ? "0.16.1" : "0.0.0-dev";
 
 // src/core/codex-launch.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -1523,6 +1523,8 @@ function pointClaudeAtScopedPlugin(env) {
 var FORWARDED_ENV = [
   "TELEPATHY_HOME",
   "TELEPATHY_AUTO_UPDATE",
+  "TELEPATHY_WEB_AUTOSTART",
+  "TELEPATHY_WEB_IDLE_MS",
   "TELEPATHY_NAME",
   "TELEPATHY_DEBUG",
   "TELEPATHY_CODEX_BIN",
@@ -3438,18 +3440,18 @@ async function nativeHistory(target, request) {
 function organizeNewSession(target, trace) {
   if (!organizeHistory() || !["claude", "codex", "opencode"].includes(target.harness)) return;
   let handled = false;
-  let running;
+  let running2;
   let turn = 0;
   let lastAttempt = -1;
   const organize = () => {
-    if (handled || running || lastAttempt === turn) return;
+    if (handled || running2 || lastAttempt === turn) return;
     lastAttempt = turn;
-    running = nativeHistory(target, { action: "organize", apply: true }).then((result) => {
+    running2 = nativeHistory(target, { action: "organize", apply: true }).then((result) => {
       if (result.status === "unsupported" || target.harness !== "claude" && ["changed", "unchanged"].includes(result.status)) handled = true;
       if (result.status === "failed" || result.status === "unsupported") trace?.(`telepathy history: ${result.detail}
 `);
     }).finally(() => {
-      running = void 0;
+      running2 = void 0;
       if (lastAttempt < turn) organize();
     });
   };
@@ -3463,7 +3465,7 @@ function organizeNewSession(target, trace) {
       organize();
     },
     async flush() {
-      while (running) await running;
+      while (running2) await running2;
     }
   };
 }
@@ -4421,32 +4423,32 @@ var preview = (body) => safeName(body, "", 160);
 
 // src/bridge/client.ts
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path29, from, to) => `req ${path29} ${from}->${to}`;
-var responseAad = (path29, from, to, nonce) => `res ${path29} ${from}->${to} ${nonce}`;
+var requestAad = (path31, from, to) => `req ${path31} ${from}->${to}`;
+var responseAad = (path31, from, to, nonce) => `res ${path31} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path29, body, timeoutMs2, signal) {
+async function call(target, path31, body, timeoutMs2, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path29, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path31, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path29);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path31);
   const timeout = AbortSignal.timeout(timeoutMs2);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path29}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path31}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path29, wire, timeoutMs: Math.max(1e3, timeoutMs2 - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path31, wire, timeoutMs: Math.max(1e3, timeoutMs2 - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply.error) throw Object.assign(new Error(reply.error), reverse && reply.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path29, self.id, target.id, wire.sealed.n), reply.sealed);
+    return open(key, responseAad(path31, self.id, target.id, wire.sealed.n), reply.sealed);
   }
   return reply.body;
 }
@@ -4973,14 +4975,14 @@ function appendTranscript(peerId2, text) {
 function startInboxPump(peerId2, inject) {
   const resolve = typeof peerId2 === "function" ? peerId2 : () => peerId2;
   const done = /* @__PURE__ */ new Set();
-  let running = false;
+  let running2 = false;
   let lastId;
   const tick = async () => {
-    if (running) return;
+    if (running2) return;
     const id = resolve();
     if (!id) return;
     lastId = id;
-    running = true;
+    running2 = true;
     try {
       for (const msg of pendingMessages(id)) {
         if (done.has(msg.id)) continue;
@@ -5017,7 +5019,7 @@ function startInboxPump(peerId2, inject) {
       }
     } catch {
     } finally {
-      running = false;
+      running2 = false;
     }
   };
   const timer2 = setInterval(() => void tick(), 40);
@@ -6089,6 +6091,158 @@ function createReviewer(spec, launch, address2, log) {
   };
 }
 
+// src/web/runtime.ts
+import crypto10 from "node:crypto";
+import fs26 from "node:fs";
+import path29 from "node:path";
+
+// src/web/launch.ts
+import { spawn as spawn7 } from "node:child_process";
+import fs25 from "node:fs";
+import path28 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+var webDir = () => path28.join(stateDir(), "web");
+var webFile = () => path28.join(webDir(), "server.json");
+var pauseFile = () => path28.join(webDir(), "paused.json");
+var webPaused = () => fs25.existsSync(pauseFile());
+var origin = (host) => `http://127.0.0.1:${host.port}`;
+var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function running() {
+  const host = readJson(webFile());
+  if (!host || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535 || !/^[a-f0-9]{64}$/.test(host.key) || !isSameProcess(host.pid, host.procStart)) return void 0;
+  return host;
+}
+function serverArgs() {
+  const here = path28.dirname(fileURLToPath2(import.meta.url));
+  for (const file of [path28.join(here, "web.mjs"), path28.join(here, "main.ts")]) {
+    if (fs25.existsSync(file)) return [file];
+  }
+  return [path28.resolve(process.argv[1]), "web-host"];
+}
+async function ensureWeb(automatic = false) {
+  if (!automatic && webPaused()) fs25.rmSync(pauseFile(), { force: true });
+  const lock = path28.join(ensureDir(webDir()), "launch");
+  const deadline = Date.now() + 1e4;
+  do {
+    if (automatic && webPaused()) return;
+    const current = running();
+    if (current) return current;
+    try {
+      fs25.mkdirSync(lock, { mode: 448 });
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() - (fs25.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 15e3) {
+        fs25.rmSync(lock, { recursive: true, force: true });
+      }
+      await delay(80);
+      continue;
+    }
+    try {
+      if (automatic && webPaused()) return;
+      const other = running();
+      if (other) return other;
+      const node = process.versions.bun ? "node" : process.execPath;
+      const home2 = path28.resolve(stateDir());
+      const env = mcpChildEnv(withoutSessionMarkers(process.env));
+      env.TELEPATHY_HOME = home2;
+      for (const name of ["CLAUDE_CONFIG_DIR", "OPENCODE_DB"]) {
+        const value = process.env[name];
+        if (value) env[name] = value;
+      }
+      const child = spawn7(node, serverArgs(), {
+        stdio: "ignore",
+        detached: true,
+        cwd: home2,
+        env
+      });
+      let failure;
+      child.once("error", (err) => {
+        failure = err;
+      });
+      child.unref();
+      do {
+        await delay(60);
+        if (automatic && webPaused()) return;
+        if (failure) throw failure;
+        if (child.exitCode !== null || child.signalCode) throw new Error("The Telepathy web server could not start.");
+        const host = running();
+        if (host) return host;
+      } while (Date.now() < deadline);
+    } finally {
+      fs25.rmSync(lock, { recursive: true, force: true });
+    }
+  } while (Date.now() < deadline);
+  throw new Error("Timed out starting the Telepathy web server.");
+}
+
+// src/web/runtime.ts
+var ownerDir = () => path29.join(webDir(), "owners");
+function automaticWebEnabled() {
+  return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
+}
+var registration;
+function keepWebRunning() {
+  if (!automaticWebEnabled()) return () => {
+  };
+  if (!registration) {
+    const file = path29.join(ownerDir(), `${process.pid}-${crypto10.randomUUID()}.json`);
+    const owner = { pid: process.pid, start: procStart(process.pid) };
+    let launching = false;
+    let knownPid;
+    let nextLegacyPing = 0;
+    let closed = false;
+    const check = () => {
+      if (closed || launching) return;
+      try {
+        if (!fs26.existsSync(file)) writeJsonAtomic(file, owner);
+        if (webPaused()) return;
+        const host = readJson(webFile());
+        if (host && host.pid === knownPid && isAlive(host.pid) && (host.tracksOwners || Date.now() < nextLegacyPing)) return;
+        launching = true;
+        void ensureWeb(true).then(async (web) => {
+          knownPid = web?.pid;
+          if (!web || web.tracksOwners || closed) return;
+          const response = await fetch(origin(web) + "/api/ping", {
+            method: "POST",
+            headers: { authorization: `Bearer ${web.key}`, "content-type": "application/json" },
+            body: "{}",
+            redirect: "error",
+            signal: AbortSignal.timeout(3e3)
+          });
+          await response.body?.cancel();
+          if (response.ok) nextLegacyPing = Date.now() + Math.min(5 * 6e4, envDurationMs("TELEPATHY_WEB_IDLE_MS", 30 * 6e4) / 3);
+        }).catch(() => debugLog("web", "dashboard startup failed, will retry")).finally(() => {
+          launching = false;
+        });
+      } catch {
+        debugLog("web", "dashboard state unavailable, will retry");
+      }
+    };
+    const timer2 = setInterval(check, envDurationMs("TELEPATHY_WEB_CHECK_MS", 3e4)).unref();
+    const close = () => {
+      closed = true;
+      clearInterval(timer2);
+      process.off("exit", close);
+      try {
+        fs26.unlinkSync(file);
+      } catch {
+      }
+      registration = void 0;
+    };
+    registration = { users: 0, close };
+    process.once("exit", close);
+    check();
+  }
+  const current = registration;
+  current.users++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--current.users === 0) current.close();
+  };
+}
+
 // src/agent/host.ts
 var orphanMs = (parent) => envDurationMs("TELEPATHY_AGENT_ORPHAN_MS", parent === "claude" ? 15e3 : 10 * 6e4);
 var span = (ms) => {
@@ -6110,7 +6264,7 @@ function parentPresent(spec) {
 }
 function explainStartError(harness, bin, message) {
   if (harness !== "codex" || !/error loading config/i.test(message)) return message;
-  return `${message.replace(/\.?\s*$/, "")}. This ${path28.basename(bin)} runs a Codex older than your codex CLI, which can't read a setting the CLI does: Zed's retired adapter does. \`telepathy update\` replaces it, or run \`npm uninstall -g @zed-industries/codex-acp && npm install -g @agentclientprotocol/codex-acp\`.`;
+  return `${message.replace(/\.?\s*$/, "")}. This ${path30.basename(bin)} runs a Codex older than your codex CLI, which can't read a setting the CLI does: Zed's retired adapter does. \`telepathy update\` replaces it, or run \`npm uninstall -g @zed-industries/codex-acp && npm install -g @agentclientprotocol/codex-acp\`.`;
 }
 var RESULT_RETRIES = 3;
 var resultRetryMs = () => envDurationMs("TELEPATHY_AGENT_RESULT_RETRY_MS", 6e4);
@@ -6131,10 +6285,11 @@ async function runAgent(dir) {
   const harness = harnessByAgent(spec.harness);
   const bin = harness?.acp ? resolvedAcpBin(harness.acp) : void 0;
   if (!harness?.acp || !bin) return fail(`${spec.harness} has no ACP launcher on PATH`);
+  keepWebRunning();
   const transcript = transcriptFile(dir);
-  const out = fs25.createWriteStream(transcript, { flags: "a" });
+  const out = fs27.createWriteStream(transcript, { flags: "a" });
   const write = (text) => out.write(text);
-  const log = fs25.createWriteStream(path28.join(dir, "host.log"), { flags: "a" });
+  const log = fs27.createWriteStream(path30.join(dir, "host.log"), { flags: "a" });
   const label = agentLabel(spec.harness);
   const standalone = spec.origin === "cli";
   const notes = [];
@@ -6217,10 +6372,10 @@ async function runAgent(dir) {
   };
   const takeHeldReport = () => {
     if (!peerId2) return void 0;
-    const file = path28.join(peerDir(peerId2), "parent-report.json");
+    const file = path30.join(peerDir(peerId2), "parent-report.json");
     const held = readJson(file);
     try {
-      fs25.rmSync(file, { force: true });
+      fs27.rmSync(file, { force: true });
     } catch {
     }
     return held?.body?.trim() || void 0;
@@ -6255,7 +6410,7 @@ ${rawFinal}`;
     const file = offerEvent(dir, event);
     const deadline = Date.now() + taskPickupMs();
     while (Date.now() < deadline && !stopping) {
-      if (!fs25.existsSync(file)) return true;
+      if (!fs27.existsSync(file)) return true;
       await new Promise((resolve) => setTimeout(resolve, 200).unref());
     }
     if (!takeBack(file)) return true;
@@ -6305,7 +6460,7 @@ ${rawFinal}`;
 `;
     }
     const prefixes = suggestPrefixes(info);
-    const id = `p-${Date.now().toString(36)}-${crypto10.randomBytes(2).toString("hex")}`;
+    const id = `p-${Date.now().toString(36)}-${crypto11.randomBytes(2).toString("hex")}`;
     ensureDir(permissionsDir(dir));
     writeJsonAtomic(permissionRequestFile(dir, id), {
       id,
@@ -6572,7 +6727,7 @@ ${taskText}`);
   await session.finishHistory();
   clearHosted(peerId2);
   notePeerExit(peerId2);
-  fs25.rmSync(peerDir(peerId2), { recursive: true, force: true });
+  fs27.rmSync(peerDir(peerId2), { recursive: true, force: true });
   if (spec.worktree) state.worktreeKept = !removeCleanWorktree(spec);
   write(`
 

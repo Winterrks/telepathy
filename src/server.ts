@@ -48,6 +48,7 @@ import { installedTaskHarnesses } from './agent/task.ts';
 import { answerTaskRequest, clientTakesTasks, continueAgentTask, openFollowTask, startAgentTask } from './agent/mcp-tasks.ts';
 import { VERSION } from './core/version.ts';
 import { scheduleAutoUpdate } from './auto-update.ts';
+import { keepWebRunning } from './web/runtime.ts';
 
 /**
  * The plugin MCP server. The standalone `server.mjs` bundle calls this immediately. The `telepathy` CLI
@@ -145,6 +146,7 @@ const relink = setInterval(() => {
 relink.unref();
 debugLog('server', `started for ${selfId}`);
 startWakeFlusher();
+keepWebRunning();
 // A version check, at most once a day, in a detached process. It must not delay this server's handshake.
 scheduleAutoUpdate('server');
 // A connected Grok Bot's host does not survive a reboot. Any session's server brings it back.

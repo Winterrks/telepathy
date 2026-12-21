@@ -10,7 +10,7 @@ import { type ToolResult } from '../core/tools.ts';
 import { openWeb, stopWeb } from '../web/launch.ts';
 
 export const CONSOLE_HELP = `  telepathy web [agent] [--no-open]         Open the dashboard or one session in a browser
-  telepathy web --stop                      Stop the web server and leave agents running
+  telepathy web --stop                      Pause the dashboard until telepathy web is run again
   telepathy agents [--device NAME] [--json]
   telepathy send <agent> <message>          Use - for stdin
   telepathy transcript <agent> [--follow]

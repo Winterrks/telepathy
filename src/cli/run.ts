@@ -14,6 +14,7 @@ import { claimPluginSession, clearHosted, namedPeerId, pluginInboxPeerId, recall
 import { ensureInstalled } from './install.ts';
 import { acpArgs, acpCommand, canonicalRunAgent, defaultRunMode, harnessByAgent, harnesses, headlessPlane, listRuns, onPath, resolvedAcpBin, resolvedBin, type AcpLaunch, type Harness } from './harnesses.ts';
 import { launchEnv, pluginInstalled } from './launch.ts';
+import { keepWebRunning } from '../web/runtime.ts';
 
 export interface RunArgs {
   acp: boolean;
@@ -185,13 +186,17 @@ export async function runCommand(argv: string[]): Promise<number> {
   if (useAcp && harness.acp) {
     const acpBin = resolvedAcpBin(harness.acp);
     if (!acpBin) return missingAcp(harness);
-    return runInteractiveAcp(harness, acpBin, parsed.userArgs, cwd, name);
+    const releaseWeb = keepWebRunning();
+    try { return await runInteractiveAcp(harness, acpBin, parsed.userArgs, cwd, name); }
+    finally { releaseWeb(); }
   }
 
   if (harness.deliveryNote) process.stderr.write(`telepathy: ${harness.deliveryNote}\n`);
   const bin = resolvedBin(harness) ?? harness.passthroughBin ?? harness.bins[0];
   if (!onPath(bin)) return missing(bin, 'Install the CLI and try again.');
-  return execPassthrough(bin, parsed.userArgs, cwd, launchEnv(harness.agent, name));
+  const releaseWeb = keepWebRunning();
+  try { return await execPassthrough(bin, parsed.userArgs, cwd, launchEnv(harness.agent, name)); }
+  finally { releaseWeb(); }
 }
 
 /** `telepathy run` starts the ACP mode. A missing adapter says how to get it, and that `--tui` is the vendor CLI. */

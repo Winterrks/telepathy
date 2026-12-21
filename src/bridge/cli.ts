@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { ensureWeb } from '../web/launch.ts';
+import { automaticWebEnabled } from '../web/runtime.ts';
 import { resolveArgvPath } from '../cli/entry.ts';
 import { beginToolCall, confirmAbortMs, confirmGraceMs } from '../core/confirm.ts';
 import { deliverLocal } from '../core/deliver.ts';
@@ -109,8 +111,11 @@ async function start(flags: string[]): Promise<number> {
   if (flags.includes('--no-lan')) settings.lan = false;
   if (flags.includes('--no-tailscale')) settings.tailscale = false;
   if (flags.includes('--no-mdns')) settings.mdns = false;
-  writeSettings(settings);
-  if (readDaemon()) {
+  const running = readDaemon();
+  if (!running || flags.length) writeSettings(settings);
+  if (running) {
+    // The bridge may predate automatic dashboard startup. Reuse it and bring up only the missing web UI.
+    if (automaticWebEnabled()) await ensureWeb(true).catch(() => undefined);
     console.log(render(false));
     return 0;
   }

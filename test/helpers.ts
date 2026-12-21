@@ -63,6 +63,9 @@ export function makeSandbox(): Sandbox {
   // Production waits for a transcript. Tests assert the route's own status unless they opt in.
   env.TELEPATHY_CONFIRM_WAIT = '0';
   env.TELEPATHY_SANDBOX = '1';
+  // The web lifecycle tests turn on automatic startup. Other tests create hundreds of short-lived
+  // homes and should not leave a detached browser service behind in each.
+  env.TELEPATHY_WEB_AUTOSTART = '0';
   for (const key of [
     'TELEPATHY_CONFIRM_ABORT_MS',
     'TELEPATHY_CONFIRM_GRACE_MS',

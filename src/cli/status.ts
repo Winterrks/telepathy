@@ -4,6 +4,7 @@ import { describeHookState, telepathyCodexHooks } from '../core/codex-hooks.ts';
 import { gatekeeperHold, heldNote } from '../core/gatekeeper.ts';
 import { findInstalls, isNewer, type Install } from '../core/installs.ts';
 import { stateDir } from '../core/paths.ts';
+import { webStatus } from '../web/launch.ts';
 import { VERSION } from '../core/version.ts';
 import { autoUpdateCheckedAt, autoUpdateEnabled } from '../auto-update.ts';
 import { cachedGithubVersion, latestGithubVersion, rememberGithubVersion } from '../version-check.ts';
@@ -37,6 +38,7 @@ export async function statusReport(options: { doctor?: boolean } = {}): Promise<
   const lines: string[] = [];
   lines.push(`telepathy CLI ${VERSION}`);
   lines.push(`state: ${stateDir()}`);
+  lines.push(`dashboard: ${webStatus()}`);
   lines.push(`auto-update: ${autoUpdateEnabled() ? 'on' : 'off'}${autoUpdateCheckedAt() ? ` (last check ${autoUpdateCheckedAt()})` : ''}`);
   if (latest) lines.push(`latest on GitHub: ${latest}`);
   else lines.push(`latest on GitHub: unavailable${latestError ? ` (${latestError})` : ''}`);

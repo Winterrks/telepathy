@@ -34,6 +34,7 @@ import {
   writeState,
   writeSpec,
 } from './spec.ts';
+import { keepWebRunning } from '../web/runtime.ts';
 
 
 /**
@@ -104,6 +105,7 @@ export async function runAgent(dir: string): Promise<number> {
   const bin = harness?.acp ? resolvedAcpBin(harness.acp) : undefined;
   if (!harness?.acp || !bin) return fail(`${spec.harness} has no ACP launcher on PATH`);
 
+  keepWebRunning();
   const transcript = transcriptFile(dir);
   const out = fs.createWriteStream(transcript, { flags: 'a' });
   const write = (text: string) => out.write(text);

@@ -1,9 +1,9 @@
 import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);
 
 // src/sidecar.ts
-import { spawn } from "node:child_process";
-import fs3 from "node:fs";
-import path4 from "node:path";
+import { spawn as spawn2 } from "node:child_process";
+import fs6 from "node:fs";
+import path7 from "node:path";
 import { pathToFileURL } from "node:url";
 
 // src/core/messages.ts
@@ -149,6 +149,11 @@ var SESSION_MARKERS = [
   "TELEPATHY_NAME",
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
 ];
+function withoutSessionMarkers(env) {
+  const out = { ...env };
+  for (const name of SESSION_MARKERS) delete out[name];
+  return out;
+}
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";
@@ -178,8 +183,23 @@ function processTable(maxAgeMs = 500) {
   cache = { at: Date.now(), table };
   return table;
 }
+function isAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
 function procStart(pid) {
   return processTable().get(pid)?.start;
+}
+function isSameProcess(pid, recordedStart) {
+  if (!isAlive(pid)) return false;
+  if (!recordedStart) return true;
+  const current = processTable(0).get(pid)?.start;
+  return current === void 0 || current === recordedStart;
 }
 
 // src/core/peers.ts
@@ -304,17 +324,239 @@ function formatAsUserTurn(msg, reply) {
   ].join("\n");
 }
 
+// src/web/runtime.ts
+import crypto from "node:crypto";
+import fs5 from "node:fs";
+import path6 from "node:path";
+
+// src/core/debug.ts
+import fs3 from "node:fs";
+import path4 from "node:path";
+function debugLog(component, line) {
+  if (process.env.TELEPATHY_DEBUG !== "1") return;
+  try {
+    ensureDir(stateDir());
+    fs3.appendFileSync(path4.join(stateDir(), "debug.log"), `${(/* @__PURE__ */ new Date()).toISOString()} [${component} ${process.pid}] ${line}
+`);
+  } catch {
+  }
+}
+
+// src/web/launch.ts
+import { spawn } from "node:child_process";
+import fs4 from "node:fs";
+import path5 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// src/mcp-env.ts
+var FORWARDED_ENV = [
+  "TELEPATHY_HOME",
+  "TELEPATHY_AUTO_UPDATE",
+  "TELEPATHY_WEB_AUTOSTART",
+  "TELEPATHY_WEB_IDLE_MS",
+  "TELEPATHY_NAME",
+  "TELEPATHY_DEBUG",
+  "TELEPATHY_CODEX_BIN",
+  "TELEPATHY_LATEST_VERSION",
+  "TELEPATHY_VERSION_URL",
+  "TELEPATHY_CONFIRM_WAIT",
+  "TELEPATHY_CONFIRM_ABORT_MS",
+  "TELEPATHY_CONFIRM_GRACE_MS",
+  "TELEPATHY_CONFIRM_POLL_MS",
+  "TELEPATHY_WAKE_DEBOUNCE_MS",
+  "TELEPATHY_WAKE_DEBOUNCE_MAX_MS",
+  "TELEPATHY_TRANSCRIPT_DIR",
+  "TELEPATHY_HOLD_REPOST_DELAY_MS",
+  "TELEPATHY_MANAGED_SETTINGS_DIR",
+  "TELEPATHY_SOCKET_WAIT_MS",
+  "TELEPATHY_AUTO_UPDATE_ENTRY",
+  "TELEPATHY_CODEX_PROCS",
+  "TELEPATHY_PS_BIN",
+  // Set for a session telepathy starts without itself (a permission reviewer): its plugin server stays out.
+  "TELEPATHY_DISABLED",
+  "CODEX_HOME"
+];
+var MCP_ENV_EXACT = /* @__PURE__ */ new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "COPILOT_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_RUNTIME_DIR",
+  ...FORWARDED_ENV
+]);
+function mcpChildEnv(env) {
+  const out = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string" || !value) continue;
+    if (key.startsWith("TELEPATHY_") || MCP_ENV_EXACT.has(key)) out[key] = value;
+  }
+  return out;
+}
+
+// src/web/launch.ts
+var webDir = () => path5.join(stateDir(), "web");
+var webFile = () => path5.join(webDir(), "server.json");
+var pauseFile = () => path5.join(webDir(), "paused.json");
+var webPaused = () => fs4.existsSync(pauseFile());
+var origin = (host) => `http://127.0.0.1:${host.port}`;
+var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function running() {
+  const host = readJson(webFile());
+  if (!host || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535 || !/^[a-f0-9]{64}$/.test(host.key) || !isSameProcess(host.pid, host.procStart)) return void 0;
+  return host;
+}
+function serverArgs() {
+  const here = path5.dirname(fileURLToPath(import.meta.url));
+  for (const file of [path5.join(here, "web.mjs"), path5.join(here, "main.ts")]) {
+    if (fs4.existsSync(file)) return [file];
+  }
+  return [path5.resolve(process.argv[1]), "web-host"];
+}
+async function ensureWeb(automatic = false) {
+  if (!automatic && webPaused()) fs4.rmSync(pauseFile(), { force: true });
+  const lock = path5.join(ensureDir(webDir()), "launch");
+  const deadline = Date.now() + 1e4;
+  do {
+    if (automatic && webPaused()) return;
+    const current = running();
+    if (current) return current;
+    try {
+      fs4.mkdirSync(lock, { mode: 448 });
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() - (fs4.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 15e3) {
+        fs4.rmSync(lock, { recursive: true, force: true });
+      }
+      await delay(80);
+      continue;
+    }
+    try {
+      if (automatic && webPaused()) return;
+      const other = running();
+      if (other) return other;
+      const node = process.versions.bun ? "node" : process.execPath;
+      const home = path5.resolve(stateDir());
+      const env = mcpChildEnv(withoutSessionMarkers(process.env));
+      env.TELEPATHY_HOME = home;
+      for (const name of ["CLAUDE_CONFIG_DIR", "OPENCODE_DB"]) {
+        const value = process.env[name];
+        if (value) env[name] = value;
+      }
+      const child = spawn(node, serverArgs(), {
+        stdio: "ignore",
+        detached: true,
+        cwd: home,
+        env
+      });
+      let failure;
+      child.once("error", (err) => {
+        failure = err;
+      });
+      child.unref();
+      do {
+        await delay(60);
+        if (automatic && webPaused()) return;
+        if (failure) throw failure;
+        if (child.exitCode !== null || child.signalCode) throw new Error("The Telepathy web server could not start.");
+        const host = running();
+        if (host) return host;
+      } while (Date.now() < deadline);
+    } finally {
+      fs4.rmSync(lock, { recursive: true, force: true });
+    }
+  } while (Date.now() < deadline);
+  throw new Error("Timed out starting the Telepathy web server.");
+}
+
+// src/web/runtime.ts
+var ownerDir = () => path6.join(webDir(), "owners");
+function automaticWebEnabled() {
+  return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
+}
+var registration;
+function keepWebRunning() {
+  if (!automaticWebEnabled()) return () => {
+  };
+  if (!registration) {
+    const file = path6.join(ownerDir(), `${process.pid}-${crypto.randomUUID()}.json`);
+    const owner = { pid: process.pid, start: procStart(process.pid) };
+    let launching = false;
+    let knownPid;
+    let nextLegacyPing = 0;
+    let closed = false;
+    const check = () => {
+      if (closed || launching) return;
+      try {
+        if (!fs5.existsSync(file)) writeJsonAtomic(file, owner);
+        if (webPaused()) return;
+        const host = readJson(webFile());
+        if (host && host.pid === knownPid && isAlive(host.pid) && (host.tracksOwners || Date.now() < nextLegacyPing)) return;
+        launching = true;
+        void ensureWeb(true).then(async (web) => {
+          knownPid = web?.pid;
+          if (!web || web.tracksOwners || closed) return;
+          const response = await fetch(origin(web) + "/api/ping", {
+            method: "POST",
+            headers: { authorization: `Bearer ${web.key}`, "content-type": "application/json" },
+            body: "{}",
+            redirect: "error",
+            signal: AbortSignal.timeout(3e3)
+          });
+          await response.body?.cancel();
+          if (response.ok) nextLegacyPing = Date.now() + Math.min(5 * 6e4, envDurationMs("TELEPATHY_WEB_IDLE_MS", 30 * 6e4) / 3);
+        }).catch(() => debugLog("web", "dashboard startup failed, will retry")).finally(() => {
+          launching = false;
+        });
+      } catch {
+        debugLog("web", "dashboard state unavailable, will retry");
+      }
+    };
+    const timer = setInterval(check, envDurationMs("TELEPATHY_WEB_CHECK_MS", 3e4)).unref();
+    const close = () => {
+      closed = true;
+      clearInterval(timer);
+      process.off("exit", close);
+      try {
+        fs5.unlinkSync(file);
+      } catch {
+      }
+      registration = void 0;
+    };
+    registration = { users: 0, close };
+    process.once("exit", close);
+    check();
+  }
+  const current = registration;
+  current.users++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--current.users === 0) current.close();
+  };
+}
+
 // src/sidecar.ts
 function appConversations() {
   let names = [];
   try {
-    names = fs3.readdirSync(peersDir());
+    names = fs6.readdirSync(peersDir());
   } catch {
     return [];
   }
   const found = [];
   for (const name of names) {
-    const session = readJson(path4.join(peersDir(), name, "session.json"));
+    const session = readJson(path7.join(peersDir(), name, "session.json"));
     if (session?.agent !== "antigravity" || session.surface !== "app" || !session.sessionId) continue;
     found.push({ id: name, pid: session.pid, conversationId: session.sessionId });
   }
@@ -326,9 +568,9 @@ function restoreClaimed(peerId2, messages) {
       withdrawEverywhere(peerId2, msg.id);
       continue;
     }
-    const dest = path4.join(ensureDir(inboxDir(peerId2)), `${msg.id}.json`);
+    const dest = path7.join(ensureDir(inboxDir(peerId2)), `${msg.id}.json`);
     try {
-      fs3.renameSync(path4.join(archiveDir(peerId2), `${msg.id}.json`), dest);
+      fs6.renameSync(path7.join(archiveDir(peerId2), `${msg.id}.json`), dest);
     } catch {
     }
     if (deliveryBlocked(peerId2, msg)) withdrawEverywhere(peerId2, msg.id);
@@ -339,7 +581,7 @@ var SIDECAR_BACKOFF_MAX_MS = 3e4;
 function agentApiInvocation(env) {
   const exe = configuredEnv("ANTIGRAVITY_AGENTAPI_EXE", env);
   const command = exe || "agentapi";
-  const base = path4.basename(command).toLowerCase();
+  const base = path7.basename(command).toLowerCase();
   const wrapper = base === "agentapi" || base === "agentapi.exe";
   return { command, args: wrapper ? ["send-message"] : ["agentapi", "send-message"] };
 }
@@ -366,7 +608,7 @@ function agentApiSend(peerId2, conversationId, prompt, messages, env) {
   const launch = agentApiInvocation(env);
   const deadline = Math.min(Date.now() + agentApiTimeoutMs(env), ...messages.map((msg) => msg.deliverBy ?? Number.POSITIVE_INFINITY));
   return new Promise((resolve) => {
-    const child = spawn(launch.command, [...launch.args, conversationId, prompt], {
+    const child = spawn2(launch.command, [...launch.args, conversationId, prompt], {
       env,
       stdio: "ignore",
       detached: true
@@ -441,6 +683,7 @@ async function pollSidecar(env = process.env, respectBackoff = false) {
   };
 }
 async function main() {
+  keepWebRunning();
   for (; ; ) {
     void pollSidecar(process.env, true).catch(() => {
     });
@@ -448,7 +691,7 @@ async function main() {
   }
 }
 var entry = process.argv[1];
-if (entry && import.meta.url === pathToFileURL(path4.resolve(entry)).href) {
+if (entry && import.meta.url === pathToFileURL(path7.resolve(entry)).href) {
   void main();
 }
 export {

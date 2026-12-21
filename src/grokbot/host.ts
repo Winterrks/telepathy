@@ -10,6 +10,7 @@ import { isSameProcess, procStart } from '../core/proc.ts';
 import { noteTag } from '../core/tags.ts';
 import { clearHosted, headlessLogPath, readHeadlessRecord, registerHostedPeer, writeHeadlessRecord } from '../headless/peer.ts';
 import { type GrokBotConfig, grokbotDir, readConfig } from './config.ts';
+import { keepWebRunning } from '../web/runtime.ts';
 
 /**
  * The Grok Bot's peer on this machine. A Grok Bot runs in xAI's cloud and can't read `~/.telepathy`, so this
@@ -172,6 +173,7 @@ export async function runGrokbotHost(slug: string): Promise<number> {
   };
 
   const cwd = process.cwd();
+  const releaseWeb = keepWebRunning();
   const hosted = registerHostedPeer('grok', cwd, initial.slug);
   writeHeadlessRecord({
     name: initial.name,
@@ -258,6 +260,7 @@ export async function runGrokbotHost(slug: string): Promise<number> {
   } finally {
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
+    releaseWeb();
     clearHosted(hosted.peerId);
     notePeerExit(hosted.peerId);
     unlock();
