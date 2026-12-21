@@ -1,6 +1,6 @@
 // Bundles each entry point (with the MCP SDK and zod inlined) into plugin/dist, so the plugin runs
 // with plain `node` and no install step, and stamps the package version into both plugin manifests.
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,17 @@ import { fileURLToPath } from 'node:url';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const pluginDir = path.join(root, 'plugin');
+const webFile = (name) => fs.readFileSync(path.join(root, 'src', 'web', name), 'utf8');
+const webApp = await transform(webFile('client.ts'), { loader: 'ts', target: 'es2022' });
+const define = {
+  __TELEPATHY_VERSION__: JSON.stringify(pkg.version),
+  __TELEPATHY_WEB__: JSON.stringify({
+    '/': ['text/html', webFile('index.html')],
+    '/style.css': ['text/css', webFile('style.css')],
+    '/client.js': ['text/javascript', webApp.code],
+    '/logo.svg': ['image/svg+xml', webFile('logo.svg')],
+  }),
+};
 
 fs.rmSync(path.join(pluginDir, 'dist'), { recursive: true, force: true });
 
@@ -18,6 +29,7 @@ await build({
     hook: path.join(root, 'src', 'hook.ts'),
     monitor: path.join(root, 'src', 'monitor.ts'),
     opencode: path.join(root, 'src', 'opencode.ts'),
+    web: path.join(root, 'src', 'web', 'main.ts'),
     'update-all': path.join(root, 'src', 'update-all.ts'),
     delivery: path.join(root, 'src', 'delivery.ts'),
     sidecar: path.join(root, 'src', 'sidecar.ts'),
@@ -33,7 +45,7 @@ await build({
   format: 'esm',
   target: 'node20',
   legalComments: 'linked',
-  define: { __TELEPATHY_VERSION__: JSON.stringify(pkg.version) },
+  define,
   // Swap the SDK's Ajv-based validator for its no-codegen one (see src/sdk-shims.ts).
   alias: { '@modelcontextprotocol/server/_shims': path.join(root, 'src', 'sdk-shims.ts') },
   // Some bundled CommonJS dependencies call require(); give them one in the ESM output.
@@ -95,7 +107,7 @@ await build({
   format: 'esm',
   target: 'node20',
   legalComments: 'eof',
-  define: { __TELEPATHY_VERSION__: JSON.stringify(pkg.version) },
+  define,
   alias: { '@modelcontextprotocol/server/_shims': path.join(root, 'src', 'sdk-shims.ts') },
   banner: {
     js: "#!/usr/bin/env node\nimport { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);",

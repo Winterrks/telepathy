@@ -15,7 +15,9 @@ import { isSameProcess, procStart } from '../core/proc.ts';
 import { removeCleanWorktree } from './worktree.ts';
 import { writeStatus } from '../core/status.ts';
 import { claimPluginSession, clearHosted, registerHostedPeer, startInboxPump, writeHeadlessRecord, writeHosted } from '../headless/peer.ts';
-import { applySettings } from './configure.ts';
+import { SessionSettings } from './configure.ts';
+import { maintainOnUse } from '../history/maintenance.ts';
+import { serveControls } from '../acp/controls.ts';
 import { allowedBy, readPolicy, requestInfo, suggestPrefixes } from './policy.ts';
 import { createReviewer, type Reviewer } from './reviewer.ts';
 import { forgetLostTasks, limitNotice, offerEvent, takeBack, type TaskEvent, taskFollow, taskPickupMs } from './task.ts';
@@ -30,6 +32,7 @@ import {
   readSpec,
   transcriptFile,
   writeState,
+  writeSpec,
 } from './spec.ts';
 
 
@@ -106,6 +109,7 @@ export async function runAgent(dir: string): Promise<number> {
   const write = (text: string) => out.write(text);
   const log = fs.createWriteStream(path.join(dir, 'host.log'), { flags: 'a' });
   const label = agentLabel(spec.harness);
+  const standalone = spec.origin === 'cli';
   const notes: string[] = [];
 
   // The last unbroken run of agent text in a turn is its final message. A tool call or a thought ends a run.
@@ -222,7 +226,9 @@ export async function runAgent(dir: string): Promise<number> {
     const body = [final || '(The turn ended without a final message.)', why].filter(Boolean).join('\n\n');
     // A turn that errored failed, whatever text came before the error.
     const failed = !!result.error || refused;
-    if (stopRequested) return;
+    // The host's exit report carries the process code and resume instructions. Don't race it with the
+    // pending request's generic transport error as the adapter exits.
+    if (stopRequested || standalone || result.error === 'agent exited') return;
     void offerToTask({ kind: 'result', body, ...(failed ? { failed: true } : {}) }).then((taken) => {
       if (taken) write(`\n\n> Reported to ${spec.parent.address} as its task's result.\n`);
       else void tellParent(body, 'agent-result');
@@ -302,6 +308,11 @@ export async function runAgent(dir: string): Promise<number> {
     let undeliverable = false;
     const minutes = Math.round(permissionWaitMs() / 60_000);
     const listed = prefixes.map((p) => `"${p}"`).join(', ');
+    if (standalone) {
+      if (info.command && !what.includes(info.command)) write(`\n  - command: ${info.command}`);
+      if (listed) write(`\n  - eligible prefixes for --always: ${listed}`);
+      write(`\n  - answer within ${minutes} minutes with telepathy answer-permission ${self.address} ${id} allow or deny`);
+    }
     const asMessage = () =>
       tellParent(
         `${self!.address} asks for permission: ${what}.\n${reviewed}` +
@@ -313,7 +324,7 @@ export async function runAgent(dir: string): Promise<number> {
       ).then((ok) => {
         if (!ok) undeliverable = true;
       });
-    void offerToTask({
+    if (!standalone) void offerToTask({
       kind: 'permission',
       body: `${self.address} asks for permission: ${what}.${reviewed ? `\n${reviewed.trim()}` : ''}`,
       request: id,
@@ -358,7 +369,7 @@ export async function runAgent(dir: string): Promise<number> {
       stream: () => {},
       trace: (line) => log.write(line),
       onSessionUpdate,
-      ...(resuming ? { resumeSessionId: resuming } : {}),
+      ...(resuming ? { resumeSessionId: resuming, ownedResume: spec.nativeOwned === true } : {}),
       onTurnEnd,
       askPermission,
       onTurnSettled: () => {
@@ -384,8 +395,10 @@ export async function runAgent(dir: string): Promise<number> {
     return fail(`could not load its saved conversation (session ${resuming})`);
   }
 
+  const settings = new SessionSettings(session.request, session.sessionId, session.created);
+  session.onConfigChanged((update) => settings.update(update));
   try {
-    const applied = await applySettings(session.request, session.sessionId, session.created, { model: spec.model, effort: spec.effort });
+    const applied = await settings.apply({ model: spec.model, effort: spec.effort }, true);
     state.settings = applied.settings;
     if (!applied.auto) state.noAutoMode = true;
     notes.push(...applied.notes);
@@ -400,7 +413,7 @@ export async function runAgent(dir: string): Promise<number> {
     pluginPeer && session.child.pid
       ? claimPluginSession(spec.harness, session.child.pid, session.sessionId, spec.cwd, spec.slug)
       : registerHostedPeer(spec.harness, spec.cwd, spec.slug).peerId;
-  writeHosted(peerId, spec.parent.address);
+  writeHosted(peerId, standalone ? undefined : spec.parent.address);
   const peer = readPeer(peerId);
   self = { id: peerId, agent: spec.harness, name: peer?.name ?? spec.slug, address: peer?.address ?? `${spec.harness}:${spec.slug}` };
   writeStatus(peerId, 'idle');
@@ -416,8 +429,6 @@ export async function runAgent(dir: string): Promise<number> {
     harnessSessionId: session.sessionId,
     startedAt: spec.createdAt,
   });
-  Object.assign(state, { status: 'ready', peerId, address: self.address, sessionId: session.sessionId, notes });
-  save();
 
   const setWorking = (value: boolean) => {
     if (!!state.working === value) return;
@@ -425,14 +436,15 @@ export async function runAgent(dir: string): Promise<number> {
     save();
   };
   /** A turn is running from now on, unless the agent never takes this prompt. */
-  const submit = (text: string, stillPending?: () => boolean, withdrawn?: () => boolean, onStart?: () => void, claim?: () => boolean) => {
+  const submit = (text: string, stillPending?: () => boolean, withdrawn?: () => boolean, onStart?: () => void, claim?: () => boolean, operator = false) => {
     setWorking(true);
     // Busy only once the prompt goes: OpenCode's plugin steers what arrives while the agent is busy, and would
     // otherwise take this very message.
     const accepted = session.prompt(text, stillPending, withdrawn, () => {
+      setWorking(true);
       writeStatus(peerId, 'busy');
       onStart?.();
-    }, claim);
+    }, claim, operator);
     void accepted.then((ok) => {
       if (!ok && !session.busy()) {
         setWorking(false);
@@ -441,6 +453,22 @@ export async function runAgent(dir: string): Promise<number> {
     });
     return accepted;
   };
+  const controls = serveControls(dir, session, settings, write,
+    (text) => submit(text, undefined, undefined, () => {
+      segmentOpen = false;
+      write(`\n\n## You · ${now()}\n\n${text}`);
+    }, undefined, true),
+    ({ model, effort }) => {
+      // A stopped child resumes on its last selections, including a model's new default effort.
+      const current = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`];
+      state.settings = [...(state.settings ?? []).filter((s) => s.startsWith('mode ')), ...current.filter((s): s is string => !!s)];
+      spec.model = model?.choices.some((c) => c.value === model.current) ? model.current : undefined;
+      spec.effort = effort?.choices.some((c) => c.value === effort.current) ? effort.current : undefined;
+      writeSpec(dir, spec);
+      save();
+    });
+  Object.assign(state, { status: 'ready', peerId, address: self.address, sessionId: session.sessionId, notes, control: controls.id });
+  save();
   const stopPump = startInboxPump(peerId, (text, stillPending, withdrawn, claim) =>
     submit(text, stillPending, withdrawn, () => write(`\n\n## Message · ${now()}\n\n${text}`), claim),
   );
@@ -458,11 +486,17 @@ export async function runAgent(dir: string): Promise<number> {
     sentAt: new Date().toISOString(),
   };
   // A resumed agent already has its task; the message that resumed it comes through the inbox like any other.
-  if (!resuming) {
+  if (standalone && !resuming && spec.prompt) {
+    write(`\n\n## You · ${now()}\n\n${spec.prompt}`);
+    void submit(spec.prompt, undefined, undefined, undefined, undefined, true);
+  } else if (!resuming && !standalone && spec.prompt.trim()) {
     const taskText = formatAsUserTurn(task);
     write(`\n\n## Task from ${spec.parent.address} · ${now()}\n\n${taskText}`);
     void submit(taskText);
   }
+
+  // Run only while this host is in use, without delaying its first turn.
+  void maintainOnUse().catch(() => {});
 
   // The parent session has ended (not just its MCP server, which a plugin reload restarts): stop with it. A parent
   // on another device is looked for in that device's listing; while the device is out of reach, nobody can tell,
@@ -472,6 +506,7 @@ export async function runAgent(dir: string): Promise<number> {
   const orphan = orphanMs(spec.parent.agent);
   const unreachable = Math.max(orphan, unreachableMs());
   const watch = setInterval(() => {
+    if (standalone) return;
     const present = parentPresent(spec);
     if (present === true) {
       goneSince = undefined;
@@ -498,18 +533,20 @@ export async function runAgent(dir: string): Promise<number> {
   process.on('SIGINT', shutdown);
 
   const code = await session.exited;
+  controls.close();
   if (!stopRequested) {
     // The harness ended on its own (a crash, a sign-out): the parent hears it instead of finding the agent gone.
     stopReason = `its ${agentLabel(spec.harness)} process exited${code ? ` with code ${code}` : ''}`;
     write(`\n\n— stopped: ${stopReason}\n`);
     const body = `${self?.address ?? spec.slug} stopped: ${stopReason}. Its transcript: ${transcriptFile(dir)}. A message to it with telepathy's send_message resumes it in its saved conversation.`;
-    if (!(await offerToTask({ kind: 'result', body, failed: true }))) await tellParent(body, 'agent-result');
+    if (!standalone && !(await offerToTask({ kind: 'result', body, failed: true }))) await tellParent(body, 'agent-result');
   }
   stopping = true;
   reviewer?.close();
   clearInterval(watch);
   stopPump();
   await pushes.catch(() => undefined);
+  await session.finishHistory();
   clearHosted(peerId);
   notePeerExit(peerId);
   fs.rmSync(peerDir(peerId), { recursive: true, force: true });

@@ -5,6 +5,7 @@ import type { Agent } from '../core/agents.ts';
 import { isAlive, procStart } from '../core/proc.ts';
 import { writeStatus } from '../core/status.ts';
 import { VERSION } from '../core/version.ts';
+import { terminalSession } from '../acp/run.ts';
 import { noteMissedCopilotResume, startAcpSession } from '../acp/host.ts';
 import { LineRpc } from '../acp/rpc.ts';
 import {
@@ -517,7 +518,9 @@ async function promptSession(base: string, id: string, text: string, stillPendin
 
 async function startAcp(options: HeadlessRun, memory: Memory, writeLog: (text: string) => void): Promise<Plane> {
   let claimed: string | undefined;
+  const terminal = terminalSession(options.agent, options.cwd);
   const session = await startAcpSession({
+    ...terminal.hooks,
     agent: options.agent,
     bin: options.bin,
     args: [...(options.acpArgs ?? []), ...options.userArgs],
@@ -548,6 +551,7 @@ async function startAcp(options: HeadlessRun, memory: Memory, writeLog: (text: s
     claimed = claimPluginSession(options.agent, session.child.pid, memory.id, options.cwd, options.name);
     writeStatus(claimed, 'idle');
   }
+  terminal.attach(session, claimed ?? namedPeerId(options.agent, options.name).peerId);
   return {
     child: session.child,
     exited: session.exited,

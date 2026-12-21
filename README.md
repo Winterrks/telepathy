@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6d28d9"></a>
-  <img alt="version 0.15.3" src="https://img.shields.io/badge/version-0.15.3-6d28d9">
+  <img alt="version 0.16.0" src="https://img.shields.io/badge/version-0.16.0-6d28d9">
   <img alt="11 agents" src="https://img.shields.io/badge/agents-11-6d28d9">
   <img alt="local, or your own devices with the bridge" src="https://img.shields.io/badge/network-local%20%2B%20your%20devices-6d28d9">
 </p>
@@ -20,7 +20,7 @@
   <sub><a href="docs/images/demo.mp4">Download the video (MP4)</a></sub>
 </p>
 
-<p align="center"><b>New in 0.13:</b> <a href="#start-agents-on-your-other-machines">start agents on your other machines</a>.</p>
+<p align="center"><b>New in 0.16</b> · <a href="#join-the-conversation">Open your agents in a browser</a> with <code>telepathy web</code>.</p>
 
 ## Your agents, working together
 
@@ -94,6 +94,17 @@ by itself. In Claude Code it is a background task, with no model in between, tha
 Claude's own.
 
 > Have Codex review the diff on this branch in a worktree while you keep going on the UI.
+
+### Join the conversation
+
+Run `telepathy web` to see your running ACP agents. Open any session, follow its transcript, send a message,
+or switch models where the agent supports it. Keep several sessions open in different browser tabs.
+To jump straight to one, run `telepathy web codex:api`. You can also ask your agent to open a new Codex
+session for you to talk to directly.
+
+With the bridge connected, the dashboard also shows agents you started from this device on allowed remote machines.
+
+[Using the session dashboard](docs/behaviour/console.md)
 
 ### Across all your devices
 

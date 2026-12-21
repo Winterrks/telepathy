@@ -141,6 +141,12 @@ export async function deliverLocal(
 ): Promise<SendResult> {
   const peers = listPeers().filter((p) => p.id !== self?.id);
   let resolved = resolvePeer(to, peers);
+  // A pre-upgrade ACP host can only take a console prompt via the inbox. Never use fuzzy matching
+  // or return other peer names to this caller if that specific host disappeared.
+  if (from.id === 'telepathy-console' && ('error' in resolved || resolved.peer.id !== to ||
+      !fs.existsSync(path.join(peerDir(to), 'hosted.json')))) {
+    return { ok: false, error: 'The addressed ACP host is no longer available.' };
+  }
   if ('error' in resolved) {
     const selfMatch = self ? resolvePeer(to, [self]) : undefined;
     if (selfMatch && 'peer' in selfMatch) return { ok: false, error: `"${to}" is this session itself.` };

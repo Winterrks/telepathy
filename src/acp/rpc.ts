@@ -33,15 +33,21 @@ export class LineRpc {
     this.child = child;
     this.onRequest = onRequest;
     this.onNotification = onNotification;
-    child.stdout?.on('data', (chunk: Buffer) => this.feed(chunk.toString()));
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => this.feed(chunk));
     child.on('exit', () => this.failAll('agent exited'));
     child.on('error', (err) => this.failAll(err.message));
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = timeoutMs && setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`${method} timed out. The adapter did not confirm the change.`));
+      }, timeoutMs).unref();
+      this.pending.set(id, {
+        resolve: (value) => { if (timer) clearTimeout(timer); resolve(value); },
+        reject: (error) => { if (timer) clearTimeout(timer); reject(error); },
+      });
       this.send({ jsonrpc: '2.0', id, method, params });
     });
   }

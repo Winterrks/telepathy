@@ -43,8 +43,7 @@ import {
   type ToolResult,
 } from './core/tools.ts';
 import { attachGrokDelivery } from './grok-delivery.ts';
-import { answerPermissionTool, findChild, setPermissionModeTool, startAgentTool, stopAgentTool } from './agent/tools.ts';
-import { answerRemotePermission, findRemoteChild, setRemotePermissionMode, startRemoteAgentTool, stopRemoteAgentTool } from './agent/remote.ts';
+import { answerChild, listOptionsTool, setChildPermissions, setModelTool, startChild, stopChild } from './agent/commands.ts';
 import { installedTaskHarnesses } from './agent/task.ts';
 import { answerTaskRequest, clientTakesTasks, continueAgentTask, openFollowTask, startAgentTask } from './agent/mcp-tasks.ts';
 import { VERSION } from './core/version.ts';
@@ -294,6 +293,31 @@ server.registerTool(
 );
 
 server.registerTool(
+  'list_options',
+  {
+    title: TOOLS.list_options.title,
+    description: TOOLS.list_options.description,
+    inputSchema: z.object(TOOLS.list_options.args),
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+  },
+  async (args, ctx) => text(await listOptionsTool(selfPeer(agent, agentPid, selfIdFor(ctx.mcpReq._meta)), args)),
+);
+
+server.registerTool(
+  'set_model',
+  {
+    title: TOOLS.set_model.title,
+    description: TOOLS.set_model.description,
+    inputSchema: z.object(TOOLS.set_model.args),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  async (args, ctx) => {
+    const self = selfPeer(agent, agentPid, selfIdFor(ctx.mcpReq._meta));
+    return followAgain(self, args.agent, ctx, () => setModelTool(self, args));
+  },
+);
+
+server.registerTool(
   'start_agent',
   {
     title: TOOLS.start_agent.title,
@@ -309,7 +333,7 @@ server.registerTool(
       return 'resultType' in task ? (task as unknown as ReturnType<typeof text>) : text(task);
     }
     const self = selfPeer(agent, agentPid, selfId);
-    return text(args.device ? await startRemoteAgentTool(self, args.device, args) : await startAgentTool(self, args));
+    return text(await startChild(self, args));
   },
 );
 
@@ -323,9 +347,7 @@ server.registerTool(
   },
   async ({ name }, ctx) => {
     const self = selfPeer(agent, agentPid, selfIdFor(ctx.mcpReq._meta));
-    // One this session started on another device, when none here goes by that name.
-    const elsewhere = 'error' in findChild(self, name) ? findRemoteChild(self, name) : undefined;
-    return text(elsewhere ? await stopRemoteAgentTool(self, elsewhere) : await stopAgentTool(self, name));
+    return text(await stopChild(self, name));
   },
 );
 
@@ -339,10 +361,7 @@ server.registerTool(
   },
   async (args, ctx) => {
     const self = selfPeer(agent, agentPid, selfIdFor(ctx.mcpReq._meta));
-    const elsewhere = 'error' in findChild(self, args.agent) ? findRemoteChild(self, args.agent) : undefined;
-    return followAgain(self, args.agent, ctx, () =>
-      elsewhere ? answerRemotePermission(self, elsewhere, args.request, args.allow, args.always) : answerPermissionTool(self, args),
-    );
+    return followAgain(self, args.agent, ctx, () => answerChild(self, args));
   },
 );
 
@@ -356,8 +375,7 @@ server.registerTool(
   },
   async (args, ctx) => {
     const self = selfPeer(agent, agentPid, selfIdFor(ctx.mcpReq._meta));
-    const elsewhere = 'error' in findChild(self, args.agent) ? findRemoteChild(self, args.agent) : undefined;
-    return followAgain(self, args.agent, ctx, () => (elsewhere ? setRemotePermissionMode(self, elsewhere, args) : setPermissionModeTool(self, args)));
+    return followAgain(self, args.agent, ctx, () => setChildPermissions(self, args));
   },
 );
 

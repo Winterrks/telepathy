@@ -324,7 +324,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 // src/core/version.ts
-var VERSION = true ? "0.15.3" : "0.0.0-dev";
+var VERSION = true ? "0.16.0" : "0.0.0-dev";
 
 // src/core/codex-daemon.ts
 function clientFrame(text) {
@@ -2558,16 +2558,21 @@ function hostAlive(state) {
   return !!state && isAlive(state.pid) && (!state.procStart || isSameProcess(state.pid, state.procStart));
 }
 function listAgents() {
+  return entriesUnder(agentsDir());
+}
+function entriesUnder(root, include) {
   let names;
   try {
-    names = fs13.readdirSync(agentsDir());
+    names = fs13.readdirSync(root);
   } catch {
     return [];
   }
   return names.flatMap((name) => {
-    const dir = path14.join(agentsDir(), name);
+    const dir = path14.join(root, name);
+    const state = readState(dir);
+    if (include && !include(state)) return [];
     const spec = readSpec(dir);
-    return spec ? [{ dir, spec, state: readState(dir) }] : [];
+    return spec ? [{ dir, spec, state }] : [];
   });
 }
 function stoppedChildNote(parentId, name) {
@@ -2636,6 +2641,9 @@ async function sendMessage(self, to, body, extra = {}) {
 async function deliverLocal(from, to, body, self, extra = {}) {
   const peers = listPeers().filter((p) => p.id !== self?.id);
   let resolved = resolvePeer(to, peers);
+  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs14.existsSync(path15.join(peerDir(to), "hosted.json")))) {
+    return { ok: false, error: "The addressed ACP host is no longer available." };
+  }
   if ("error" in resolved) {
     const selfMatch = self ? resolvePeer(to, [self]) : void 0;
     if (selfMatch && "peer" in selfMatch) return { ok: false, error: `"${to}" is this session itself.` };

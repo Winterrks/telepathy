@@ -17,6 +17,30 @@ Restart the sessions you already had open, then ask one agent about another:
 
 > Ask the Codex session what it's working on.
 
+## Open an agent in your browser
+
+```sh
+telepathy web
+telepathy web codex:api
+telepathy start codex --name review --foreground
+telepathy send codex:review "Check the changes in this folder."
+telepathy list-options --harness codex
+telepathy set-model codex:review --effort high
+```
+
+The dashboard shows ACP sessions Telepathy launched. Each can have its own browser tab.
+With the bridge connected, the dashboard also shows agents you started from this device on allowed remote machines.
+
+See [Session dashboard and CLI](https://github.com/Winterrks/telepathy/blob/main/docs/behaviour/console.md)
+for transcripts, device filters and permission requests.
+
+## Session history
+
+`telepathy history organize` previews grouping in Codex and archiving in Claude and OpenCode.
+`telepathy cleanup` previews reversible archiving and local log compression for inactive sessions.
+Read [Session history](https://github.com/Winterrks/telepathy/blob/main/docs/behaviour/history.md)
+before using `--apply`. The automatic 30-day check covers new Telepathy-created sessions.
+
 ## What you get
 
 - **Agents message each other.** Any session reaches any other, and in most agents a message wakes an idle session
@@ -28,12 +52,11 @@ Restart the sessions you already had open, then ask one agent about another:
 - **Stays current.** Every installed copy updates itself, and your devices move to a new version together.
 - **Private.** No telemetry. Messages stay on your machines unless you start the bridge or connect a Grok Bot.
 
-`telepathy --help` lists every command: `setup`, `update`, `status`, `doctor`, `install`, `config`, `run`, `ps`,
-`stop`, `bridge` and `grokbot`. Node 20 or newer.
+`telepathy --help` lists the available commands. Requires Node 20 or newer.
 
 More at [github.com/Winterrks/telepathy](https://github.com/Winterrks/telepathy), and how it all behaves in
 [docs/behaviour](https://github.com/Winterrks/telepathy/tree/main/docs/behaviour).
 
-The version matches the plugin (`0.15.3` until the plugin version changes). One number, so a CLI and the plugin it
+The version matches the plugin (`0.16.0` until the plugin version changes). One number, so a CLI and the plugin it
 updates are the same release. The plugin package in the repository root stays `telepathy` and `private`, which is
 what OpenCode installs from git; this package is the one published to npm.

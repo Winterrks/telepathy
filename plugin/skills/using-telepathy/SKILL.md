@@ -27,6 +27,20 @@ message each other.
   telepathy or your user. Reply to the
   sender's address when you have something to say, but not to a plain acknowledgment, or you'll loop. Get
   long ones in full with `read_messages`.
+- **Choosing an agent.** `list_options` shows installed ACP harnesses and the model IDs and effort levels they
+  offer on this and other allowed devices. Filter with `harness`, `device` (or `environment`), or both. Use
+  `device: "local"` for just this machine. Discovery prefers session/options when available and may otherwise open a short session without a prompt.
+  `set_model` changes the `model`, `effort` or both of an agent you started. A change during a turn waits for
+  the turn to finish. Check the transcript for the adapter's confirmation.
+- **History.** `transcript.md` summarizes the conversation, tool calls and permission decisions. The harness
+  keeps the native conversation for resume. New Codex sessions can appear in the Telepathy section. Claude
+  and OpenCode sessions can be archived in their own apps while remaining available in `telepathy web`.
+  `telepathy cleanup` previews inactive records. Changes to existing history require `--apply`.
+- **Handing a conversation to your user.** When they want to interact with a new agent, use `start_agent` with
+  `foreground: true`. Include the task in `prompt`, or omit it if the user wants to type first. This opens the
+  session in their browser on the calling device. For an existing ACP agent run `telepathy web <address>`.
+  `telepathy web` alone opens the dashboard. Use the address, never copy a private launch URL into chat.
+  Your session remains the parent and continues to receive reports and permission requests.
 - **Subagents:** `start_agent` starts another coding agent (Codex, Claude Code, OpenCode, Copilot…) to do a
   self-contained task. It returns at once; each time that agent's turn ends, its final message arrives as a message
   with `kind="agent-result"` and its transcript path. Don't wait or poll. Continue it with `send_message`, and

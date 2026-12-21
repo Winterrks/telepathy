@@ -317,11 +317,13 @@ if (args[0] === '--version') {
         id: msg.id,
         result: {
           protocolVersion: 1,
-          agentCapabilities: { mcpCapabilities },
+          agentCapabilities: { mcpCapabilities, ...(process.env.FAKE_ACP_OPTIONS === '1' ? { sessionCapabilities: { options: {} } } : {}) },
           agentInfo: { name, version: '0' },
           ...(process.env.FAKE_ACP_STEERING === '1' ? { _meta: { steering: { supported: true } } } : {}),
         },
       });
+    } else if (msg.method === 'session/options' && process.env.FAKE_ACP_OPTIONS === '1') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: agentConfigOptions() } });
     } else if (msg.method === '_session/steering') {
       const text = (msg.params?.prompt ?? []).map((part) => part?.text ?? '').join('\n');
       log({ event: 'steer', text, running: openPrompts.size > 0, idle: msg.params?._meta?.steering?.idleBehavior });

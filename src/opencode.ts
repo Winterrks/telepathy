@@ -12,7 +12,7 @@ import { isDeliveryOwner, isPeerAlive, keepSessionName, listenerPid, peerId, rea
 import { commandLine, isAlive, processTable } from './core/proc.ts';
 import { type PeerStatus, writeStatus } from './core/status.ts';
 import { listPeersTool, readMessagesTool, sendMessageTool, TOOLS, type ToolResult } from './core/tools.ts';
-import { answerPermissionTool, setPermissionModeTool, startAgentTool, stopAgentTool } from './agent/tools.ts';
+import { answerChild, listOptionsTool, setChildPermissions, setModelTool, startChild, stopChild } from './agent/commands.ts';
 import { appendTranscript, listHeadlessRecords } from './headless/peer.ts';
 import { startWakeFlusher } from './core/wake.ts';
 
@@ -521,22 +521,32 @@ const TelepathyPlugin = async ({ client, directory }: PluginInput) => {
       telepathy_start_agent: {
         description: TOOLS.start_agent.description,
         args: TOOLS.start_agent.args,
-        execute: async (args: unknown) => out(await startAgentTool(self(), z.object(TOOLS.start_agent.args).parse(args))),
+        execute: async (args: unknown) => out(await startChild(self(), z.object(TOOLS.start_agent.args).parse(args))),
       },
       telepathy_stop_agent: {
         description: TOOLS.stop_agent.description,
         args: TOOLS.stop_agent.args,
-        execute: async (args: { name: string }) => out(await stopAgentTool(self(), args.name)),
+        execute: async (args: { name: string }) => out(await stopChild(self(), args.name)),
       },
       telepathy_answer_permission: {
         description: TOOLS.answer_permission.description,
         args: TOOLS.answer_permission.args,
-        execute: async (args: { agent: string; request: string; allow: boolean; always?: boolean }) => out(answerPermissionTool(self(), args)),
+        execute: async (args: { agent: string; request: string; allow: boolean; always?: boolean }) => out(await answerChild(self(), args)),
       },
       telepathy_set_permission_mode: {
         description: TOOLS.set_permission_mode.description,
         args: TOOLS.set_permission_mode.args,
-        execute: async (args: unknown) => out(setPermissionModeTool(self(), z.object(TOOLS.set_permission_mode.args).parse(args))),
+        execute: async (args: unknown) => out(await setChildPermissions(self(), z.object(TOOLS.set_permission_mode.args).parse(args))),
+      },
+      telepathy_list_options: {
+        description: TOOLS.list_options.description,
+        args: TOOLS.list_options.args,
+        execute: async (args: unknown) => out(await listOptionsTool(self(), z.object(TOOLS.list_options.args).parse(args ?? {}))),
+      },
+      telepathy_set_model: {
+        description: TOOLS.set_model.description,
+        args: TOOLS.set_model.args,
+        execute: async (args: unknown) => out(await setModelTool(self(), z.object(TOOLS.set_model.args).parse(args ?? {}))),
       },
     },
   };
@@ -761,7 +771,7 @@ async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
         description: TOOLS.start_agent.description,
         input: jsonSchema(TOOLS.start_agent.args),
         execute: async (input, c) => ({
-          content: out(await startAgentTool(self(c.sessionID), z.object(TOOLS.start_agent.args).parse(input))),
+          content: out(await startChild(self(c.sessionID), z.object(TOOLS.start_agent.args).parse(input))),
         }),
       });
       editor.add({
@@ -769,7 +779,7 @@ async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
         description: TOOLS.stop_agent.description,
         input: jsonSchema(TOOLS.stop_agent.args),
         execute: async (input, c) => ({
-          content: out(await stopAgentTool(self(c.sessionID), z.object(TOOLS.stop_agent.args).parse(input).name)),
+          content: out(await stopChild(self(c.sessionID), z.object(TOOLS.stop_agent.args).parse(input).name)),
         }),
       });
       editor.add({
@@ -777,7 +787,7 @@ async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
         description: TOOLS.answer_permission.description,
         input: jsonSchema(TOOLS.answer_permission.args),
         execute: async (input, c) => ({
-          content: out(answerPermissionTool(self(c.sessionID), z.object(TOOLS.answer_permission.args).parse(input))),
+          content: out(await answerChild(self(c.sessionID), z.object(TOOLS.answer_permission.args).parse(input))),
         }),
       });
       editor.add({
@@ -785,7 +795,23 @@ async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
         description: TOOLS.set_permission_mode.description,
         input: jsonSchema(TOOLS.set_permission_mode.args),
         execute: async (input, c) => ({
-          content: out(setPermissionModeTool(self(c.sessionID), z.object(TOOLS.set_permission_mode.args).parse(input))),
+          content: out(await setChildPermissions(self(c.sessionID), z.object(TOOLS.set_permission_mode.args).parse(input))),
+        }),
+      });
+      editor.add({
+        name: 'telepathy_list_options',
+        description: TOOLS.list_options.description,
+        input: jsonSchema(TOOLS.list_options.args),
+        execute: async (input, c) => ({
+          content: out(await listOptionsTool(self(c.sessionID), z.object(TOOLS.list_options.args).parse(input ?? {}))),
+        }),
+      });
+      editor.add({
+        name: 'telepathy_set_model',
+        description: TOOLS.set_model.description,
+        input: jsonSchema(TOOLS.set_model.args),
+        execute: async (input, c) => ({
+          content: out(await setModelTool(self(c.sessionID), z.object(TOOLS.set_model.args).parse(input ?? {}))),
         }),
       });
     }),

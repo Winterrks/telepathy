@@ -63,17 +63,15 @@ function codexBlocked(): string | undefined {
 
 type Rpc = Pick<DaemonRpc, 'request'>;
 
-const daemonMs = () => Math.min(timeoutMs(), 10_000);
-
 /** The daemon when one answers; otherwise a `codex app-server` of its own. */
-async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>, onVia?: (via: 'daemon' | 'app-server') => void): Promise<T> {
+export async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>, onVia?: (via: 'daemon' | 'app-server') => void, limit = timeoutMs()): Promise<T> {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold('codex');
   if (held) throw new Error(heldNote('codex', held));
   let reached = false;
   try {
-    return await withCodexDaemon('codex', process.env, daemonMs(), (rpc) => {
+    return await withCodexDaemon('codex', process.env, Math.min(limit, 10_000), (rpc) => {
       reached = true;
       onVia?.('daemon');
       return fn(rpc);
@@ -82,11 +80,11 @@ async function withCodex<T>(fn: (rpc: Rpc) => Promise<T>, onVia?: (via: 'daemon'
     // A failure inside the daemon is the answer; only no daemon (or no answer from it) falls back.
     if (reached) throw err;
     onVia?.('app-server');
-    return withAppServer(fn);
+    return withAppServer(fn, limit);
   }
 }
 
-async function withAppServer<T>(fn: (rpc: Rpc) => Promise<T>): Promise<T> {
+async function withAppServer<T>(fn: (rpc: Rpc) => Promise<T>, limit: number): Promise<T> {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   // macOS would hold it for an approval on the Mac's screen, and the app-server would never answer.
@@ -104,7 +102,7 @@ async function withAppServer<T>(fn: (rpc: Rpc) => Promise<T>): Promise<T> {
     child.on('error', (err) => {
       reject((err as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('`codex` is not on PATH') : err);
     });
-    timer = setTimeout(() => reject(new Error(`codex app-server did not answer within ${Math.round(timeoutMs() / 1000)}s`)), timeoutMs());
+    timer = setTimeout(() => reject(new Error(`codex app-server did not answer within ${Math.round(limit / 1000)}s`)), limit);
   });
   const work = (async () => {
     await rpc.request('initialize', { clientInfo: { name: 'telepathy', version: VERSION }, capabilities: { experimentalApi: true } });

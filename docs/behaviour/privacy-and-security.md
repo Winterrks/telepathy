@@ -6,6 +6,16 @@ What stays on your machine, what goes over the network and to whom, and what tel
   Messages are JSON files in `~/.telepathy` (created with mode 700), readable by anything running as your OS user, the
   same boundary as Claude Code's own cross-session sockets. Without `telepathy bridge` or `telepathy grokbot`, the
   network calls are version checks and updates, not messages.
+- **The [session dashboard](console.md) runs locally.** It listens on `127.0.0.1` on a random port and
+  requires a private key for API calls. Keep the link printed by `web --no-open` private. The launch link
+  carries the key in its fragment. The page removes that fragment and keeps the key in tab session storage.
+  The server record in `~/.telepathy/web` is readable by your OS user. The browser renders agent output as
+  text and loads no third-party content. Telepathy records hosted prompts, agent replies and tool titles under
+  `agents/` for detached sessions and `acp-runs/` for direct terminal runs. These files can remain after a
+  session ends. [Session history](history.md) explains the 30-day check, log compression and how a
+  session's native archive flag or Codex section can change. Messages sent from the console go to the active harness and can reach its model provider.
+  A device with `allow-agents` permission can discover ACP options and view and control its own remote
+  children through the authenticated bridge. Model discovery can launch an adapter with no prompt.
 - **A connected Grok Bot gets its messages in full.** `telepathy grokbot` POSTs each message sent to `grok:<name>`,
   with the sender's address and this machine's host name, to that Bot's routine webhook (`api2.cursor.sh` for the Grok Bot
   app), which runs in the cloud. Nothing else is sent there, and nothing is sent until you run `connect`.

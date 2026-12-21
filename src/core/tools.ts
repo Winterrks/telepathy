@@ -31,7 +31,7 @@ export interface ToolResult {
    * Machine-readable messages for clients that must not parse the status text. Empty means there is no message.
    * `from` is the sender's address (`claude:name`).
    */
-  structured?: { messages: StoredMessage[] };
+  structured?: { messages: StoredMessage[] } | { devices: import('../bridge/console.ts').DeviceOptions[] };
 }
 
 export interface StoredMessage {
@@ -87,6 +87,24 @@ export const TOOLS = {
       limit: z.number().int().min(1).max(50).optional().describe('How many recent messages to show when none are new (default 3)'),
     },
   },
+  list_options: {
+    title: 'List installed ACP harnesses and models by device',
+    description: 'List available ACP launchers, model IDs and effort choices here and on allowed devices. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.',
+    args: {
+      harness: z.string().optional().describe('Only this ACP harness, e.g. codex or claude'),
+      device: z.string().optional().describe('local for this machine, a device name such as laptop, or all'),
+      environment: z.string().optional().describe('Alias for device'),
+    },
+  },
+  set_model: {
+    title: 'Change a running agent’s model or effort',
+    description: 'Change the model, reasoning effort or both in an ACP agent this session started. A busy agent applies the change between turns. Use list_options to discover choices.',
+    args: {
+      agent: z.string().describe('Agent address from start_agent, including @device for a remote agent'),
+      model: z.string().optional().describe('A model ID or unique part of it'),
+      effort: z.string().optional().describe('An effort value offered by this harness'),
+    },
+  },
   start_agent: {
     title: 'Start an agent session',
     description:
@@ -100,7 +118,8 @@ export const TOOLS = {
     args: {
       harness: z.enum(startableHarnesses() as [string, ...string[]]).describe('Which coding agent to start'),
       description: z.string().describe('A short (3-5 word) description of what it is for; also its name unless name is set'),
-      prompt: z.string().describe('The task. It has none of your context, so make it self-contained.'),
+      foreground: z.boolean().optional().describe('Open this session directly in the user’s local browser for them to follow and message. Use when the user wants to interact directly.'),
+      prompt: z.string().default('').describe('Self-contained task. With foreground true, omit the prompt to let the user start the conversation.'),
       name: z.string().optional().describe('Its address name, as in "codex:<name>". Defaults to the description'),
       model: z.string().optional().describe('A model the harness offers, by id or a unique part of it (e.g. "opus", "gpt-5.5")'),
       effort: z.string().optional().describe('Reasoning effort, as the harness names it (low, medium, high, xhigh, max)'),
@@ -186,7 +205,7 @@ const render = (title: string, messages: Message[]) => [title, ...messages.map(f
 
 const stored = (msg: Message): StoredMessage => ({ id: msg.id, from: msg.from.address, sentAt: msg.sentAt, body: msg.body });
 
-export function readMessagesTool(selfId: string, { id, limit }: { id?: string; limit?: number }): ToolResult {
+export function readMessagesTool(selfId: string, { id, limit }: { id?: string; limit?: number }): ToolResult & { structured: { messages: StoredMessage[] } } {
   const fresh = claimInbox(selfId);
   if (id) {
     const msg = fresh.find((m) => m.id === id) ?? readArchived(selfId, id);

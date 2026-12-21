@@ -90,7 +90,7 @@ describe('telepathy plugin', () => {
     for (const agent of ['claude', 'codex'] as const) {
       const client = await connect(agent, spawnAgent().pid);
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), ['answer_permission', 'list_peers', 'read_messages', 'send_message', 'set_permission_mode', 'start_agent', 'stop_agent']);
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['answer_permission', 'list_options', 'list_peers', 'read_messages', 'send_message', 'set_model', 'set_permission_mode', 'start_agent', 'stop_agent']);
       assert.equal(client.getServerCapabilities()?.resources, undefined);
       assert.equal(client.getServerCapabilities()?.logging, undefined);
       const instructions = client.getInstructions() ?? '';
@@ -942,7 +942,7 @@ describe('telepathy plugin', () => {
     test('registers native tools, and wakes the active session with promptAsync once it is idle', async () => {
       const oc = startOpenCode('/w/ui');
       const ready = await oc.take('ready');
-      assert.deepEqual(ready.tools, ['telepathy_list_peers', 'telepathy_send_message', 'telepathy_read_messages', 'telepathy_start_agent', 'telepathy_stop_agent', 'telepathy_answer_permission', 'telepathy_set_permission_mode']);
+      assert.deepEqual(ready.tools, ['telepathy_list_peers', 'telepathy_send_message', 'telepathy_read_messages', 'telepathy_start_agent', 'telepathy_stop_agent', 'telepathy_answer_permission', 'telepathy_set_permission_mode', 'telepathy_list_options', 'telepathy_set_model']);
       const pid = ready.ready as number;
 
       oc.send({ op: 'chat', sessionID: 'ses_main' });
@@ -1242,7 +1242,7 @@ describe('telepathy plugin', () => {
     test('each session of the service is a peer of its own, woken through session.prompt', async () => {
       const oc = startService(['/w/api', '/w/web']);
       const ready = await oc.take('ready');
-      assert.deepEqual(ready.tools, ['telepathy_list_peers', 'telepathy_send_message', 'telepathy_read_messages', 'telepathy_start_agent', 'telepathy_stop_agent', 'telepathy_answer_permission', 'telepathy_set_permission_mode']);
+      assert.deepEqual(ready.tools, ['telepathy_list_peers', 'telepathy_send_message', 'telepathy_read_messages', 'telepathy_start_agent', 'telepathy_stop_agent', 'telepathy_answer_permission', 'telepathy_set_permission_mode', 'telepathy_list_options', 'telepathy_set_model']);
       assert.deepEqual(ready.skills, ['using-telepathy']);
       await oc.run({ op: 'prompt', sessionID: 'ses_A', directory: '/w/api' });
       await oc.run({ op: 'prompt', sessionID: 'ses_B', directory: '/w/web' });
@@ -1581,7 +1581,7 @@ describe('telepathy plugin', () => {
     test('Grok lists wait_for_messages and is told which product uses it', async () => {
       const client = await connect('grok', spawnAgent().pid);
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), ['answer_permission', 'list_peers', 'read_messages', 'send_message', 'set_permission_mode', 'start_agent', 'stop_agent', 'wait_for_messages']);
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['answer_permission', 'list_options', 'list_peers', 'read_messages', 'send_message', 'set_model', 'set_permission_mode', 'start_agent', 'stop_agent', 'wait_for_messages']);
       const caps = client.getServerCapabilities();
       assert.equal(caps?.resources?.subscribe, true);
       assert.ok(caps?.logging);

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Sessions · Telepathy</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/client.js"></script>
+</head>
+<body>
+  <button id="shade" aria-label="Close sidebar" hidden></button>
+  <aside id="rail" aria-label="Sessions">
+    <div class="railHead">
+      <a class="brand" href="/">Telepathy</a>
+      <div class="grow"></div>
+      <button class="icon" id="find" title="Search sessions" aria-label="Search sessions in sidebar"><span data-icon="search"></span></button>
+      <button class="icon" id="closeRail" title="Close sidebar" aria-label="Close sidebar"><span data-icon="panel"></span></button>
+    </div>
+    <div class="railBody">
+      <a href="/" class="back"><span data-icon="grid"></span>All sessions<span id="sideCount"></span></a>
+      <input id="sideQuery" autocomplete="off" type="search" placeholder="Search sessions" aria-label="Filter sidebar" hidden>
+      <nav id="switcher" aria-label="Running agents"></nav>
+    </div>
+    <div class="railFoot">
+      <img src="/logo.svg" width="27" height="27" alt="">
+      <div class="grow"><div>Telepathy</div><div id="connection" role="status"><i class="dot"></i><span>Connecting</span></div></div>
+      <button class="icon" id="theme" title="Switch appearance" aria-label="Switch appearance"></button>
+    </div>
+  </aside>
+  <div id="workspace">
+    <header class="top">
+      <button class="icon" id="openRail" title="Open sidebar" aria-label="Open sidebar"><span data-icon="panel"></span></button>
+      <div id="pageName">Sessions</div>
+      <div id="detail" hidden>
+        <button id="identity" aria-expanded="false" aria-controls="info"><span id="name">Opening session…</span><span data-icon="caret"></span></button>
+        <div id="info" hidden><div id="status"></div><div id="meta"></div></div>
+      </div>
+      <div class="grow"></div>
+      <div class="toolsBar" id="toolsBar" hidden>
+        <a class="icon" id="popout" target="_blank" rel="opener" aria-label="Open in new tab" title="Open in new tab"><span data-icon="newTab"></span></a>
+        <button class="icon" id="raw" aria-label="Show raw transcript" title="Show raw transcript" aria-pressed="false"><span data-icon="code"></span></button>
+      </div>
+    </header>
+    <div id="alert" role="alert" hidden></div>
+    <main id="dashboard" hidden>
+      <div class="heading">
+        <h1>Agent sessions</h1>
+        <label class="search"><span data-icon="search"></span><input id="query" type="search" placeholder="Search sessions" aria-label="Search sessions"><kbd>/</kbd></label>
+      </div>
+      <div class="filters">
+        <div id="statuses" role="group" aria-label="Filter by status"></div>
+        <div class="grow"></div>
+        <label class="device"><span data-icon="device"></span><select id="device" aria-label="Device"><option value="">All devices</option></select></label>
+        <button id="refresh" class="icon" title="Refresh sessions" aria-label="Refresh sessions"><span data-icon="refresh"></span></button>
+      </div>
+      <div class="table">
+        <div class="column-head grid"><span>Agent</span><span>Status</span><span>Folder</span><span>Model &amp; effort</span><span>Last activity</span><span></span></div>
+        <div id="rows"></div>
+        <div id="empty" class="empty" hidden>
+          <span data-icon="terminal"></span>
+          <h2 id="emptyTitle">No active sessions</h2>
+          <p id="emptyText">Start an ACP session from your terminal.</p>
+          <code id="example">telepathy start codex --foreground</code>
+        </div>
+      </div>
+      <div class="foot"><span id="count"></span><div class="grow"></div>Telepathy-hosted ACP sessions only</div>
+      <div id="notices"></div>
+    </main>
+    <main id="session" hidden>
+      <section id="scroll" aria-label="Transcript" tabindex="0">
+        <div class="stream">
+          <button id="older" hidden>Load earlier messages</button>
+          <div id="welcome" hidden><h1>What are we working on?</h1><p id="welcomeMeta"></p></div>
+          <div id="conversation"></div>
+          <div id="waiting" hidden><i></i><i></i><i></i><span>Working</span></div>
+        </div>
+      </section>
+      <div class="dock">
+        <button id="latest" aria-label="Scroll to latest" title="Scroll to latest" hidden><span data-icon="down"></span></button>
+        <div id="sessionNote" hidden></div>
+        <div id="feedback" role="status" hidden></div>
+        <div id="more" hidden>
+          <button id="copy"><span data-icon="copy"></span>Copy CLI command</button>
+          <button id="download"><span data-icon="download"></span>Download transcript</button>
+        </div>
+        <form id="composer">
+          <button type="button" class="icon" id="plus" title="Session actions" aria-label="Session actions" aria-controls="more" aria-expanded="false"><span data-icon="plus"></span></button>
+          <textarea id="message" rows="1" placeholder="Message this session…" aria-label="Message this session" maxlength="100000" disabled></textarea>
+          <div class="actions">
+            <label id="modelField" hidden><select id="model" aria-label="Model"></select></label>
+            <label id="effortField" hidden><select id="effort" aria-label="Reasoning effort"></select></label>
+            <span id="fixed"></span>
+          </div>
+          <button type="submit" class="primary" id="send" aria-label="Send" title="Send" disabled><span data-icon="up"></span></button>
+        </form>
+        <div class="hint" id="settingsNote"></div>
+      </div>
+    </main>
+  </div>
+  <noscript>Enable JavaScript to see the running sessions.</noscript>
+</body>
+</html>

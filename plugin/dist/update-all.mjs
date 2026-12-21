@@ -785,14 +785,26 @@ var LineRpc = class {
     this.child = child;
     this.onRequest = onRequest;
     this.onNotification = onNotification;
-    child.stdout?.on("data", (chunk) => this.feed(chunk.toString()));
+    child.stdout?.setEncoding("utf8").on("data", (chunk) => this.feed(chunk));
     child.on("exit", () => this.failAll("agent exited"));
     child.on("error", (err) => this.failAll(err.message));
   }
-  request(method, params) {
+  request(method, params, timeoutMs2) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = timeoutMs2 && setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`${method} timed out. The adapter did not confirm the change.`));
+      }, timeoutMs2).unref();
+      this.pending.set(id, {
+        resolve: (value) => {
+          if (timer) clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          if (timer) clearTimeout(timer);
+          reject(error);
+        }
+      });
       this.send({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -850,7 +862,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 // src/core/version.ts
-var VERSION = true ? "0.15.3" : "0.0.0-dev";
+var VERSION = true ? "0.16.0" : "0.0.0-dev";
 
 // src/core/codex-daemon.ts
 function clientFrame(text) {
@@ -1046,15 +1058,14 @@ function codexBlocked() {
   }
   return void 0;
 }
-var daemonMs = () => Math.min(timeoutMs(), 1e4);
-async function withCodex(fn, onVia) {
+async function withCodex(fn, onVia, limit = timeoutMs()) {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
   if (held) throw new Error(heldNote("codex", held));
   let reached = false;
   try {
-    return await withCodexDaemon("codex", process.env, daemonMs(), (rpc) => {
+    return await withCodexDaemon("codex", process.env, Math.min(limit, 1e4), (rpc) => {
       reached = true;
       onVia?.("daemon");
       return fn(rpc);
@@ -1062,10 +1073,10 @@ async function withCodex(fn, onVia) {
   } catch (err) {
     if (reached) throw err;
     onVia?.("app-server");
-    return withAppServer(fn);
+    return withAppServer(fn, limit);
   }
 }
-async function withAppServer(fn) {
+async function withAppServer(fn, limit) {
   const blocked = codexBlocked();
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
@@ -1084,7 +1095,7 @@ async function withAppServer(fn) {
     child.on("error", (err) => {
       reject(err.code === "ENOENT" ? new Error("`codex` is not on PATH") : err);
     });
-    timer = setTimeout(() => reject(new Error(`codex app-server did not answer within ${Math.round(timeoutMs() / 1e3)}s`)), timeoutMs());
+    timer = setTimeout(() => reject(new Error(`codex app-server did not answer within ${Math.round(limit / 1e3)}s`)), limit);
   });
   const work = (async () => {
     await rpc.request("initialize", { clientInfo: { name: "telepathy", version: VERSION }, capabilities: { experimentalApi: true } });

@@ -51,4 +51,5 @@ telepathy bridge watch                # live view: devices, their sessions, and 
   it: it logs the error and tries again.
 - **Names:** a device is called by its host name. `telepathy bridge name <name>` changes it.
 - **Agents:** `start_agent` with `device` starts an agent on another device, once that device allows it
-  (`telepathy bridge allow-agents <device>` there). See [On another device](subagents.md#on-another-device).
+  (`telepathy bridge allow-agents <device>` there). That permission also enables model discovery and
+  [console access](console.md) to the agents the device started here. See [On another device](subagents.md#on-another-device).

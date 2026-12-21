@@ -20,6 +20,7 @@ import {
   transcriptFile,
 } from '../agent/spec.ts';
 import { launchAgent, openPermission, rememberPrefixes, type StartArgs, stopAgentEntry } from '../agent/tools.ts';
+import { control } from '../acp/controls.ts';
 import { bridgeDir } from './state.ts';
 
 /**
@@ -50,7 +51,7 @@ export function setAgentsAllowed(id: string, name: string, allow: boolean): void
 /** What one device asks of this one about agents. `from` is the session asking, as its own device names it. */
 export type AgentRequest =
   | {
-      op: 'start';
+      op: 'start' | 'start-cli';
       args: StartArgs;
       /** The caller's own folder, used when it exists here too. */
       cwd?: string;
@@ -60,6 +61,7 @@ export type AgentRequest =
   | { op: 'poll'; address: string; /** The MCP task following it: renews its lease and takes the next event. */ task?: string; leaseMs?: number; close?: boolean }
   | { op: 'answer'; address: string; request: string; allow: boolean; /** Allow the request's command prefixes from now on. */ always?: boolean }
   | { op: 'stop'; address: string }
+  | { op: 'model'; address: string; createdAt: string; model?: string; effort?: string }
   /** set_permission_mode. A bridge before it answers `malformed request`. */
   | { op: 'policy'; address: string; mode?: 'ask' | 'auto'; allow?: string[]; model?: string };
 
@@ -131,7 +133,7 @@ export async function serveAgentRequest(
   }
   const parent: Party = { ...from, id: `${from.id}@${device.slug}`, address: `${from.address}@${device.slug}` };
 
-  if (request.op === 'start') {
+  if (request.op === 'start' || request.op === 'start-cli') {
     const args = request.args;
     if (!args || typeof args !== 'object' || typeof args.harness !== 'string' || typeof args.prompt !== 'string' || typeof args.description !== 'string') {
       return { ok: false, error: 'Not started: malformed request.' };
@@ -146,7 +148,7 @@ export async function serveAgentRequest(
           `Pass cwd, a folder on ${here}.${folders.length ? ` Sessions there work in: ${folders.join(', ')}.` : ''}`,
       };
     }
-    const launched = launchAgent({ party: parent, remote: { device: device.id, parentId: from.id } }, { ...args, cwd });
+    const launched = launchAgent({ party: parent, standalone: request.op === 'start-cli', remote: { device: device.id, parentId: from.id } }, { ...args, cwd });
     if (!launched.ok) return { ok: false, error: launched.text };
     // A quick agent can report before the task's first poll arrives.
     if (request.leaseMs) leaseTask(launched.dir, START_LEASE, ownStart, leaseFor(request.leaseMs));
@@ -181,6 +183,12 @@ export async function serveAgentRequest(
     const remembered = request.allow === true && request.always === true ? rememberPrefixes(entry.dir, asked.prefixes) : '';
     writeJsonAtomic(answer, { allow: request.allow === true, at: new Date().toISOString() });
     return { ok: true, agent: info(entry), ...(remembered ? { text: remembered.trim() } : {}) };
+  }
+
+  if (request.op === 'model') {
+    if (request.createdAt !== entry.spec.createdAt) return { ok: false, error: 'The agent has been replaced.' };
+    const result = await control(entry, { op: 'model', model: request.model, effort: request.effort });
+    return result.ok ? { ok: true, agent: info(entry), text: result.text } : result;
   }
 
   if (request.op === 'policy') {

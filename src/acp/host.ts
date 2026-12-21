@@ -13,6 +13,8 @@ import { copilotEventsFile, readSession, sessionPeerId } from '../core/peers.ts'
 import { VERSION } from '../core/version.ts';
 import { resolveArgvPath } from '../cli/entry.ts';
 import { sandboxSpawnBlock } from '../core/sandbox-launch.ts';
+import { messageMarker, newMessageId } from '../core/messages.ts';
+import { organizeNewSession } from '../history/native.ts';
 import { LineRpc } from './rpc.ts';
 
 export interface AcpLaunch {
@@ -23,6 +25,8 @@ export interface AcpLaunch {
   /** Headless peers do not read stdin and do not exit when the pipe closes. */
   headless: boolean;
   resumeSessionId?: string;
+  /** Only a detached host with its own creation record may organize a loaded session. */
+  ownedResume?: boolean;
   /** Child environment. Defaults to this process's environment. */
   env?: NodeJS.ProcessEnv;
   /** User-visible status lines (session id, permissions). */
@@ -44,6 +48,12 @@ export interface AcpLaunch {
   askPermission?: (params: unknown, label: string) => Promise<boolean>;
   /** False: start it without telepathy's MCP server, as for a permission reviewer (src/agent/reviewer.ts). */
   mcp?: boolean;
+  /** Discovery sends no prompts, requests no login and must not strand an unresponsive adapter. */
+  probeTimeoutMs?: number;
+  /** A probe can use session/options without creating a conversation. */
+  optionsOnly?: boolean;
+  /** A submitted prompt, including one typed on stdin. */
+  onPrompt?: (text: string) => void;
 }
 
 export interface AcpSession {
@@ -51,6 +61,10 @@ export interface AcpSession {
   child: ChildProcess;
   /** True while a `session/prompt` has not finished. */
   busy(): boolean;
+  /** Serialize changes between turns, in order with already submitted prompts. */
+  betweenTurns(job: () => Promise<void>): Promise<void>;
+  pending(): boolean;
+  onConfigChanged(listener: (update: unknown) => void): void;
   /**
    * First Ctrl-C during a turn. Sends `session/cancel` and drops a permission prompt that is waiting.
    * Returns false when the turn was already cancelled, or when no turn is running.
@@ -63,7 +77,7 @@ export interface AcpSession {
    * `claim` takes the message out of the inbox as the prompt goes out; false means something else (an in-process
    * plugin steering a running turn) took it first, and this prompt is not sent.
    */
-  prompt(text: string, stillPending?: () => boolean, withdrawn?: () => boolean, onStart?: () => void, claim?: () => boolean): Promise<boolean>;
+  prompt(text: string, stillPending?: () => boolean, withdrawn?: () => boolean, onStart?: () => void, claim?: () => boolean, operator?: boolean): Promise<boolean>;
   /**
    * True when `resumeSessionId` was loaded. False when that load failed or returned a different id,
    * including a Copilot session that was stopped before it ever had a turn.
@@ -75,6 +89,8 @@ export interface AcpSession {
   request(method: string, params: unknown): Promise<unknown>;
   close(): void;
   exited: Promise<number>;
+  /** Flush optional native organization after reporting the actual process exit. */
+  finishHistory(): Promise<void>;
 }
 
 interface McpServer {
@@ -313,7 +329,9 @@ const AUTH_FAILURE = /not logged in|login required|authentication (?:failed|requ
  * recalled it. Copilot's userPromptSubmitted hook claims the inbox copy of a prompt this host just
  * injected; that copy is no longer pending, and cancelling it drops the turn.
  */
-export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
+export function startAcpSession(options: AcpLaunch & { optionsOnly: true }): Promise<Pick<AcpSession, 'created' | 'close'>>;
+export function startAcpSession(options: AcpLaunch): Promise<AcpSession>;
+export async function startAcpSession(options: AcpLaunch): Promise<AcpSession | Pick<AcpSession, 'created' | 'close'>> {
   // A test must never start the machine's real agent: an adapter like codex-acp would start a real sign-in.
   const blocked = sandboxSpawnBlock(options.bin, options.env ?? process.env);
   if (blocked) throw new Error(blocked);
@@ -338,6 +356,10 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
     }
     if (child.exitCode === null && !child.killed) child.kill(signal);
   };
+  const probeTimer = options.probeTimeoutMs
+    ? setTimeout(() => stopChild('SIGKILL'), options.probeTimeoutMs).unref()
+    : undefined;
+  child.stdin?.on('error', () => {}); // an adapter can close stdin as it exits
   let stderrTail = '';
   let sessionReady = false;
   let failure: number | undefined;
@@ -366,6 +388,8 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
       else resolve(signal ? 1 : (code ?? 1));
     });
   });
+
+  if (probeTimer) void exited.then(() => clearTimeout(probeTimer));
 
   let ask: ((line: string) => void) | undefined;
   /** Drop a permission question so the next typed line is a prompt, not the answer to a dead one. */
@@ -438,6 +462,9 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
     writeText(text);
   };
 
+  let history: ReturnType<typeof organizeNewSession>;
+  let configListener: ((update: unknown) => void) | undefined;
+  let latestConfig: unknown;
   const rpc = new LineRpc(
     child,
     async (method, params, id) => {
@@ -456,6 +483,13 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
     },
     (method, params) => {
       if (method === 'session/update') {
+        const update = (params as { update?: { sessionUpdate?: string } })?.update;
+        if (update?.sessionUpdate === 'config_option_update') {
+          if (configListener) configListener(update);
+          else latestConfig = update;
+          return; // configuration changes cannot confirm prompt delivery
+        }
+        if (update?.sessionUpdate === 'agent_message_chunk' || update?.sessionUpdate === 'tool_call') history?.activity();
         options.onSessionUpdate?.(params);
         onUpdate(params);
       }
@@ -466,6 +500,8 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
   let cancelledThisTurn = false;
   let rl: readline.Interface | undefined;
   const releaseStdin = () => {
+    // A headless adapter (for instance list_options in a stdio MCP server) never owned the caller's stdin.
+    if (options.headless) return;
     const current = rl;
     rl = undefined;
     current?.close();
@@ -543,6 +579,12 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
     });
     if (failure !== undefined) throw new Error(authMessage(options.bin, stderrTail));
 
+    const caps = (initialized as { agentCapabilities?: { sessionCapabilities?: { options?: unknown } } })?.agentCapabilities?.sessionCapabilities;
+    if (options.optionsOnly && caps?.options) {
+      // The ACP operation advertises the same configOptions as session/new, with no persisted session.
+      const offer = await rpc.request('session/options', { cwd: options.cwd });
+      return { created: offer, close: () => stopChild('SIGTERM') };
+    }
     const stdioOk = advertisesStdioMcp(initialized);
     // Copilot's server is on the command line. Other agents get it on session/new only when they
     // advertise stdio. Otherwise the session still starts, without telepathy's tools.
@@ -569,13 +611,18 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
       }
     }
     if (!sessionId) {
+      const create = () => rpc.request('session/new', {
+        cwd: options.cwd, mcpServers,
+        // A Claude reviewer or probe is never resumed. Keep it out of the user's project history.
+        ...(options.agent === 'claude' && options.mcp === false ? { _meta: { claudeCode: { options: { persistSession: false } } } } : {}),
+      });
       try {
-        created = await rpc.request('session/new', { cwd: options.cwd, mcpServers });
+        created = await create();
       } catch (err) {
         // Grok asks the client to authenticate before a session. Its one method reuses the CLI's own login.
         // A terminal method (run `copilot login`, `kimi login`) is the user's to run, so it is never called here.
         const method = agentAuthMethod(initialized);
-        if (!method || !/auth/i.test((err as Error).message)) throw err;
+        if (options.probeTimeoutMs || !method || !/auth/i.test((err as Error).message)) throw err;
         await Promise.race([
           rpc.request('authenticate', { methodId: method }),
           new Promise((_, reject) =>
@@ -585,7 +632,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
             ).unref(),
           ),
         ]);
-        created = await rpc.request('session/new', { cwd: options.cwd, mcpServers });
+        created = await create();
       }
       sessionId = sessionIdOf(created);
     }
@@ -593,10 +640,21 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
       stopChild('SIGTERM');
       throw new Error(`${options.bin} did not return a session id`);
     }
+    if ((!resumed || options.ownedResume) && !(options.agent === 'claude' && options.mcp === false)) {
+      history = organizeNewSession({ harness: options.agent, cwd: options.cwd, sessionId }, options.trace);
+    }
     sessionReady = true;
     options.emit(`session ${sessionId}`);
 
     let tail: Promise<void> = Promise.resolve();
+    let pending = 0;
+    const schedule = (work: () => Promise<void>) => {
+      pending++;
+      const job = tail.then(work);
+      const done = () => { pending--; };
+      tail = job.then(done, done);
+      return job;
+    };
     // codex-acp takes a message into the running turn (`_session/steering`). Only Codex's own log proves it got
     // there (a steer can be dropped when the turn ends first), so only Codex is steered.
     const steering = advertisesSteering(initialized) && options.agent === 'codex';
@@ -607,11 +665,18 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
       child,
       resumed,
       created,
-      request: (method, params) => rpc.request(method, params),
+      request: (method, params) => rpc.request(method, params, method.startsWith('session/set_') ? 12_000 : undefined),
+      pending: () => pending > 0,
+      betweenTurns: schedule,
+      onConfigChanged(listener) {
+        configListener = listener;
+        if (latestConfig) listener(latestConfig);
+        latestConfig = undefined;
+      },
       busy: () => activeTurns > 0,
       cancelTurn,
       releaseStdin,
-      prompt(text: string, stillPending: () => boolean = () => true, withdrawn?: () => boolean, onStart?: () => void, claim?: () => boolean): Promise<boolean> {
+      prompt(text: string, stillPending: () => boolean = () => true, withdrawn?: () => boolean, onStart?: () => void, claim?: () => boolean, operator = false): Promise<boolean> {
         // Callers that only know "still in the inbox" keep the old cancel. The inbox pump passes
         // `withdrawn` so a hook claim is not treated as a recall.
         const recalled = withdrawn ?? (() => !stillPending());
@@ -620,7 +685,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
         let claimNow = claim;
         // Copilot logs the user message in events.jsonl after the first session/update. An update
         // that does not echo this marker is not proof the prompt is in the session.
-        const marker = options.agent === 'copilot' ? promptMarker(text) : undefined;
+        const marker = options.agent === 'copilot' && !operator ? promptMarker(text) : undefined;
         const eventsProven = () => !!marker && copilotEventsHaveMarker(sessionId, marker);
         let resolveAccepted: (ok: boolean) => void = () => {};
         const accepted = new Promise<boolean>((resolve) => {
@@ -631,6 +696,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
         const noteStart = () => {
           if (started) return;
           started = true;
+          options.onPrompt?.(text);
           onStart?.();
         };
         let queueWatch: ReturnType<typeof setInterval> | undefined;
@@ -657,7 +723,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
             }
           }, 25);
           queueWatch.unref?.();
-          const job = tail.then(async () => {
+          void schedule(async () => {
             if (queueWatch) {
               clearInterval(queueWatch);
               queueWatch = undefined;
@@ -755,17 +821,16 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
               if (activeTurns === 0) options.onTurnSettled?.();
               clearAsk();
               endText();
-              if (sent && turnResult) options.onTurnEnd?.(turnResult);
+              if (sent && turnResult) {
+                history?.end();
+                options.onTurnEnd?.(turnResult);
+              }
             }
           });
-          tail = job.then(
-            () => {},
-            () => {},
-          );
         };
 
-        const steerMarker = promptMarker(text);
-        if (!steering || activeTurns === 0 || !steerMarker) {
+        const steerMarker = operator ? messageMarker(newMessageId()) : promptMarker(text);
+        if (!steering || activeTurns === 0 || !steerMarker || (operator && pending > 1)) {
           enqueue();
           return accepted;
         }
@@ -795,7 +860,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
           try {
             const result = (await rpc.request('_session/steering', {
               sessionId,
-              prompt: [{ type: 'text', text }],
+              prompt: [{ type: 'text', text: operator ? `${text}\n\n${steerMarker}` : text }],
               _meta: { steering: { idleBehavior: 'promptRequired' } },
             })) as { outcome?: unknown } | undefined;
             outcome = result?.outcome;
@@ -821,6 +886,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession> {
         releaseStdin();
       },
       exited,
+      finishHistory: async () => { await history?.flush(); },
     };
     return session;
   } catch (err) {

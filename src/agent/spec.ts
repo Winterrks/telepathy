@@ -1,9 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Agent } from '../core/agents.ts';
 import type { Party } from '../core/messages.ts';
 import { ensureDir, envDurationMs, readJson, stateDir, writeJsonAtomic } from '../core/paths.ts';
-import { isAlive, isSameProcess } from '../core/proc.ts';
+import { isAlive, isSameProcess, processTable } from '../core/proc.ts';
 
 /**
  * An agent one session started with `start_agent`: a harness in its ACP mode, hosted by a detached
@@ -12,6 +13,10 @@ import { isAlive, isSameProcess } from '../core/proc.ts';
  */
 export interface AgentSpec {
   harness: Agent;
+  /** A direct CLI start has no agent parent. A run belongs to an existing terminal. */
+  origin?: 'cli' | 'run';
+  /** Explicitly created by this host. A terminal run can also load an existing user conversation. */
+  nativeOwned?: boolean;
   slug: string;
   description: string;
   prompt: string;
@@ -58,6 +63,8 @@ export interface AgentState {
   settings?: string[];
   /** Things the parent should know: no auto mode, an effort the harness has no setting for. */
   notes?: string[];
+  /** A random mailbox id unique to this host lifetime. Older hosts have none. */
+  control?: string;
   /** Why it stopped, and when. */
   stopReason?: string;
   stoppedAt?: string;
@@ -67,6 +74,12 @@ export interface AgentState {
   working?: boolean;
   /** The harness has no auto mode over ACP: every permission request it makes comes to the parent, or its reviewer. */
   noAutoMode?: boolean;
+}
+
+// The launch time distinguishes a new agent that later takes the same name. Both devices know these fields.
+export function consoleId(spec: Pick<AgentSpec, 'harness' | 'slug' | 'createdAt'>, device?: string): string {
+  const key = crypto.createHash('sha256').update(JSON.stringify([spec.harness, spec.slug, spec.createdAt])).digest('hex').slice(0, 32);
+  return device ? `${key}@${device}` : key;
 }
 
 export const agentsDir = () => path.join(stateDir(), 'agents');
@@ -100,18 +113,42 @@ export interface AgentEntry {
   state?: AgentState;
 }
 
+export const retiredDir = () => path.join(stateDir(), 'retired-agents');
+export const runsDir = () => path.join(stateDir(), 'acp-runs');
+
 export function listAgents(): AgentEntry[] {
+  return entriesUnder(agentsDir());
+}
+
+function entriesUnder(root: string, include?: (state?: AgentState) => boolean): AgentEntry[] {
   let names: string[];
   try {
-    names = fs.readdirSync(agentsDir());
+    names = fs.readdirSync(root);
   } catch {
     return [];
   }
   return names.flatMap((name) => {
-    const dir = path.join(agentsDir(), name);
+    const dir = path.join(root, name);
+    const state = readState(dir);
+    // Don't read archived tasks (which can include long prompts) on a live dashboard poll.
+    if (include && !include(state)) return [];
     const spec = readSpec(dir);
-    return spec ? [{ dir, spec, state: readState(dir) }] : [];
+    return spec ? [{ dir, spec, state }] : [];
   });
+}
+
+/**
+ * One process snapshot for the whole dashboard, even with many agents. Do not treat a recycled pid,
+ * a stale peer record or an arbitrary program speaking to the plugin as an active ACP host.
+ */
+export function runningEntries(): AgentEntry[] {
+  const table = processTable();
+  const active = (state?: AgentState) => {
+    if (!state || (state.status !== 'ready' && state.status !== 'starting') || !isAlive(state.pid)) return false;
+    const start = table.get(state.pid)?.start;
+    return !state.procStart || !start || state.procStart === start;
+  };
+  return [...entriesUnder(agentsDir(), active), ...entriesUnder(runsDir(), active)];
 }
 
 /**

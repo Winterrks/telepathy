@@ -27,7 +27,8 @@ import {
   type WireResponse,
 } from './client.ts';
 import { commitment, confirmMac, type KeyPair, macEqual, newKeyPair, open, pairKey, randomNonce, seal, shortCode, type PairTranscript } from './crypto.ts';
-import { type AgentRequest, serveAgentRequest } from './agents.ts';
+import { type AgentRequest, serveAgentRequest, agentsAllowed } from './agents.ts';
+import { consoleRequest, type ConsoleRequest } from './console.ts';
 import { startMdns } from './mdns.ts';
 import {
   bridgeDir,
@@ -437,6 +438,22 @@ export async function runDaemon(): Promise<number> {
       const auth = await authenticate(conn, wire, '/v1/agents');
       if ('error' in auth) return { error: auth.error };
       const input = (auth.body ?? {}) as { from?: unknown; op?: unknown };
+      if (input.op === 'console') {
+        // Device-scoped requests, never proxied as a locally registered peer.
+        if (!Object.hasOwn(agentsAllowed(), wire.device)) {
+          const slug = senderSlug(wire.device, safeName(wire.name));
+          return reply(auth, wire, '/v1/agents', { ok: false, error: `${self.name} requires telepathy bridge allow-agents ${slug}.` });
+        }
+        busy++;
+        try {
+          const data = await consoleRequest((input as { request: ConsoleRequest }).request, wire.device);
+          return reply(auth, wire, '/v1/agents', { ok: true, data });
+        } catch (err) {
+          return reply(auth, wire, '/v1/agents', { ok: false, error: (err as Error).message });
+        } finally {
+          busy--;
+        }
+      }
       const from = senderParty(input.from as Parameters<typeof senderParty>[0]);
       if (!from || typeof input.op !== 'string') return reply(auth, wire, '/v1/agents', { ok: false, error: 'malformed request' });
       const device = { id: wire.device, slug: senderSlug(wire.device, safeName(wire.name)), name: safeName(wire.name) };

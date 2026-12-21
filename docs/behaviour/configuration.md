@@ -13,6 +13,9 @@ Others, each described where it applies:
 
 | Variable | Effect |
 |---|---|
+| `TELEPATHY_ORGANIZE_HISTORY` | `0` disables native grouping and archiving on new ACP conversations. Takes precedence over `telepathy config organize-history on`. Configure the separate retention check with `telepathy config cleanup-days off`. See [Session history](history.md) |
+| `TELEPATHY_WEB_IDLE_MS` | How long the local [session dashboard](console.md) server stays up without requests. Default 30 minutes |
+| `TELEPATHY_OPTIONS_TIMEOUT_MS` | Time allowed for each ACP adapter to return its model choices. Default 8 seconds |
 | `TELEPATHY_NAME` | A stable name for the session ([A stable name](sessions.md#a-stable-name)) |
 | `TELEPATHY_AUTO_UPDATE=0` | Turns auto-update off, whatever `telepathy config` says ([Auto-update](telepathy-command.md#auto-update)) |
 | `TELEPATHY_BRIDGE_PORT` | The bridge's port, 47380 by default, the same on every device ([Devices](devices.md)) |

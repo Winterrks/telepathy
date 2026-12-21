@@ -12,13 +12,14 @@ export interface Choice {
 interface ConfigOption {
   id: string;
   category?: string;
+  current?: string;
   options: Choice[];
 }
 
 export interface Offer {
-  mode?: { configId?: string; choices: Choice[] };
-  model?: { configId?: string; choices: Choice[] };
-  effort?: { configId: string; choices: Choice[] };
+  mode?: { configId?: string; current?: string; choices: Choice[] };
+  model?: { configId?: string; current?: string; choices: Choice[] };
+  effort?: { configId: string; current?: string; choices: Choice[] };
 }
 
 function flatten(options: unknown): Choice[] {
@@ -34,32 +35,33 @@ export function readOffer(created: unknown): Offer {
   const root = (created ?? {}) as {
     configOptions?: unknown;
     modes?: { availableModes?: { id?: unknown; name?: unknown }[] };
-    models?: { availableModels?: { modelId?: unknown; name?: unknown }[] };
+    models?: { currentModelId?: unknown; availableModels?: { modelId?: unknown; name?: unknown }[] };
   };
   const options: ConfigOption[] = Array.isArray(root.configOptions)
     ? root.configOptions.flatMap((raw) => {
-        const o = (raw ?? {}) as { id?: unknown; category?: unknown; options?: unknown };
-        return typeof o.id === 'string' ? [{ id: o.id, category: typeof o.category === 'string' ? o.category : undefined, options: flatten(o.options) }] : [];
+        const o = (raw ?? {}) as { id?: unknown; category?: unknown; currentValue?: unknown; options?: unknown };
+        return typeof o.id === 'string' ? [{ id: o.id, current: typeof o.currentValue === 'string' ? o.currentValue : undefined, category: typeof o.category === 'string' ? o.category : undefined, options: flatten(o.options) }] : [];
       })
     : [];
   const byCategory = (category: string) => options.find((o) => o.category === category) ?? options.find((o) => o.id === category);
   const offer: Offer = {};
   const mode = byCategory('mode');
-  if (mode) offer.mode = { configId: mode.id, choices: mode.options };
+  if (mode) offer.mode = { configId: mode.id, current: mode.current, choices: mode.options };
   else if (root.modes?.availableModes?.length) {
     offer.mode = {
       choices: root.modes.availableModes.flatMap((m) => (typeof m.id === 'string' ? [{ value: m.id, name: typeof m.name === 'string' ? m.name : undefined }] : [])),
     };
   }
   const model = byCategory('model');
-  if (model) offer.model = { configId: model.id, choices: model.options };
+  if (model) offer.model = { configId: model.id, current: model.current, choices: model.options };
   else if (root.models?.availableModels?.length) {
     offer.model = {
+      current: typeof root.models.currentModelId === 'string' ? root.models.currentModelId : undefined,
       choices: root.models.availableModels.flatMap((m) => (typeof m.modelId === 'string' ? [{ value: m.modelId, name: typeof m.name === 'string' ? m.name : undefined }] : [])),
     };
   }
-  const effort = options.find((o) => o.category === 'thought_level');
-  if (effort) offer.effort = { configId: effort.id, choices: effort.options };
+  const effort = byCategory('thought_level') ?? options.find((o) => /^(?:reasoning[-_]?effort|effort|thinking[-_]?level)$/i.test(o.id));
+  if (effort) offer.effort = { configId: effort.id, current: effort.current, choices: effort.options };
   return offer;
 }
 
@@ -99,7 +101,7 @@ export function pickModel(choices: Choice[], wanted: string, effort?: string): {
     if (!matches.length) continue;
     if (effort && matches.length > 1) {
       const e = effort.toLowerCase();
-      const withEffort = matches.filter((c) => new RegExp(`(?:^|[,\\[])(?:effort|reasoning_effort|reasoning)=${e}(?:[,\\]]|$)`).test(c.value.toLowerCase()));
+      const withEffort = matches.filter((c) => variantEffort(c.value)?.toLowerCase() === e);
       if (withEffort.length) matches = withEffort;
     }
     const bases = new Set(matches.map((c) => base(c.value)));
@@ -108,6 +110,8 @@ export function pickModel(choices: Choice[], wanted: string, effort?: string): {
   }
   return {};
 }
+
+const variantEffort = (id: string) => /[[,](?:effort|reasoning_effort|reasoning)=([^,\]]+)/i.exec(id)?.[1];
 
 export function pickEffort(choices: Choice[], wanted: string): string | undefined {
   const q = wanted.trim().toLowerCase();
@@ -123,54 +127,111 @@ export interface Applied {
 
 type Request = (method: string, params: unknown) => Promise<unknown>;
 
-/** Sets auto mode, then the model, then the effort. A model or effort that does not exist is an error. */
-export async function applySettings(
-  request: Request,
-  sessionId: string,
-  created: unknown,
-  wanted: { model?: string; effort?: string },
-): Promise<Applied> {
-  const offer = readOffer(created);
-  const settings: string[] = [];
-  const notes: string[] = [];
-  const setOption = (configId: string, value: string) => request('session/set_config_option', { sessionId, configId, value });
+export interface ModelChange {
+  model?: string;
+  effort?: string;
+}
 
-  const auto = offer.mode ? autoMode(offer.mode.choices) : undefined;
-  if (auto) {
-    if (offer.mode?.configId) await setOption(offer.mode.configId, auto);
-    else await request('session/set_mode', { sessionId, modeId: auto });
-    settings.push(`mode ${tail(auto)}`);
+/** Model variants (Cursor) sometimes encode the effort in the id instead of a separate selector. */
+function resolveModel(offer: Offer, wanted: ModelChange, strict: boolean): string | undefined {
+  const choices = offer.model?.choices ?? [];
+  const { model, effort } = wanted;
+  let id: string | undefined;
+  if (model) {
+    if (!choices.length) throw new Error(`this harness does not offer a model choice over ACP, so model "${model}" cannot be set`);
+    const picked = pickModel(choices, model, offer.effort ? undefined : effort);
+    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).join(', ')}`);
+    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => c.value).join(', ')}`);
+    id = picked.value;
+  }
+  if (effort && !offer.effort) {
+    const current = id ?? offer.model?.current;
+    if (current && variantEffort(current)) {
+      const match = choices.find((c) => variantEffort(c.value)?.toLowerCase() === effort.toLowerCase() &&
+        withEffort(c.value, '') === withEffort(current, ''));
+      if (!match) throw new Error(`effort "${effort}" is not available for ${base(current)}`);
+      return match.value;
+    }
+    // A model change can make an effort selector appear. Check again after the model changes.
+    if (!id && strict) throw new Error('This harness has no effort setting over ACP.');
+  }
+  if (effort && offer.effort && !id && !pickEffort(offer.effort.choices, effort)) {
+    throw new Error(`effort "${effort}" is not one of ${offer.effort.choices.map((c) => c.value).join(', ')}`);
+  }
+  return id;
+}
+
+/**
+ * The live session owns the offer. A model change can replace the effort selector, including its id.
+ * Read back each response and asynchronous config_option_update before choosing the next value.
+ */
+export class SessionSettings {
+  offer: Offer;
+  private request: Request;
+  private sessionId: string;
+  constructor(request: Request, sessionId: string, created: unknown) {
+    this.request = request;
+    this.sessionId = sessionId;
+    this.offer = readOffer(created);
   }
 
-  let modelValue: string | undefined;
-  if (wanted.model) {
-    if (!offer.model?.choices.length) throw new Error(`this harness does not offer a model choice over ACP, so model "${wanted.model}" cannot be set`);
-    const picked = pickModel(offer.model.choices, wanted.model, offer.effort ? undefined : wanted.effort);
-    if (picked.ambiguous) {
-      throw new Error(`model "${wanted.model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).join(', ')}`);
+  update(raw: unknown): boolean {
+    if (!Array.isArray((raw as { configOptions?: unknown })?.configOptions)) return false;
+    const updated = readOffer(raw);
+    // A legacy models/modes list is separate from the replaceable config options.
+    for (const key of ['mode', 'model'] as const) {
+      if (!updated[key] && this.offer[key] && !this.offer[key]?.configId) updated[key] = this.offer[key];
     }
-    if (!picked.value) {
-      throw new Error(`no model matches "${wanted.model}". Available: ${offer.model.choices.slice(0, 40).map((c) => c.value).join(', ')}`);
-    }
-    modelValue = picked.value;
-    if (offer.model.configId) await setOption(offer.model.configId, picked.value);
-    else await request('session/set_model', { sessionId, modelId: picked.value });
-    settings.push(`model ${picked.value}`);
+    this.offer = updated;
+    return true;
   }
 
-  if (wanted.effort) {
-    if (offer.effort) {
-      const value = pickEffort(offer.effort.choices, wanted.effort);
-      if (!value) {
-        throw new Error(`effort "${wanted.effort}" is not one of ${offer.effort.choices.map((c) => c.value).join(', ')}`);
+  validate(wanted: ModelChange): void {
+    resolveModel(this.offer, wanted, true);
+  }
+
+  private async set(key: 'mode' | 'model' | 'effort', value: string) {
+    const sessionId = this.sessionId;
+    const selector = this.offer[key]!;
+    const configId = selector.configId;
+    const result = await (configId
+      ? this.request('session/set_config_option', { sessionId, configId, value })
+      : key === 'mode'
+        ? this.request('session/set_mode', { sessionId, modeId: value })
+        : this.request('session/set_model', { sessionId, modelId: value }));
+    if (!this.update(result) && selector === this.offer[key]) selector.current = value;
+    const actual = this.offer[key]?.current;
+    if (actual && actual !== value) throw new Error(`The harness kept ${key} at ${actual} instead of ${value}.`);
+  }
+
+  /** Only startup selects the harness's auto mode. A live model change never changes permission modes. */
+  async apply(wanted: ModelChange, startup = false): Promise<Applied> {
+    const settings: string[] = [];
+    const notes: string[] = [];
+    const auto = startup && this.offer.mode && autoMode(this.offer.mode.choices);
+    if (auto) {
+      await this.set('mode', auto);
+      settings.push(`mode ${tail(auto)}`);
+    }
+    const model = resolveModel(this.offer, wanted, !startup);
+    if (model) {
+      await this.set('model', model);
+      settings.push(`model ${model}`);
+    }
+    if (wanted.effort) {
+      if (this.offer.effort) {
+        const value = pickEffort(this.offer.effort.choices, wanted.effort);
+        if (!value) throw new Error(`effort "${wanted.effort}" is not one of ${this.offer.effort.choices.map((c) => c.value).join(', ')}`);
+        await this.set('effort', value);
+        settings.push(`effort ${value}`);
+      } else if (!model || variantEffort(model)?.toLowerCase() !== wanted.effort.toLowerCase()) {
+        const note = `This harness has no effort setting over ACP, so effort "${wanted.effort}" was not applied.`;
+        if (!startup) throw new Error(note);
+        notes.push(note);
       }
-      await setOption(offer.effort.configId, value);
-      settings.push(`effort ${value}`);
-    } else if (!modelValue || !/[[,](?:effort|reasoning_effort|reasoning)=/.test(modelValue)) {
-      notes.push(`This harness has no effort setting over ACP, so effort "${wanted.effort}" was not applied.`);
     }
+    return { settings, notes, auto: !!auto };
   }
-  return { settings, notes, auto: !!auto };
 }
 
 /** Names that say a model is a small, cheap one, cheapest first. */

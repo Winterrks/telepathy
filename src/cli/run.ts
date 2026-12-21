@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { scheduleAutoUpdate } from '../auto-update.ts';
+import { terminalSession } from '../acp/run.ts';
 import { noteMissedCopilotResume, startAcpSession } from '../acp/host.ts';
 import { ensureAgyApiKey } from './agy-auth.ts';
 import { agentLabel } from '../core/agents.ts';
@@ -232,7 +233,9 @@ async function runInteractiveAcp(harness: Harness, bin: string, userArgs: string
   let sessionId = '';
   // Set once session/new or session/load returns, before the first prompt. The callback runs later.
   let pluginId: string | undefined;
+  const terminal = terminalSession(harness.agent, cwd);
   const session = await startAcpSession({
+    ...terminal.hooks,
     agent: harness.agent,
     bin,
     args: [...acpArgs(acp, bin), ...userArgs],
@@ -256,6 +259,7 @@ async function runInteractiveAcp(harness: Harness, bin: string, userArgs: string
   // The installed plugin is the named peer. A second host registration shows up beside it.
   // The host still pumps that peer's inbox: an idle ACP session has no other delivery path.
   hosted = pluginPeer ? undefined : registerHostedPeer(harness.agent, cwd, name);
+  if (hosted || pluginId) terminal.attach(session, hosted?.peerId ?? pluginId!);
   const memoryPeer = hosted?.peerId ?? named?.peerId;
   if (memoryPeer) rememberHarnessSession(memoryPeer, session.sessionId);
   const stopPump = startInboxPump(

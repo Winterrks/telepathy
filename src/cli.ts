@@ -1,5 +1,7 @@
 import { updateAll } from './update-all.ts';
 import { VERSION } from './core/version.ts';
+import { HISTORY_HELP, historyCommand } from './cli/history.ts';
+import { CONSOLE_HELP, consoleCommand, runConsole } from './cli/console.ts';
 import { configCommand } from './cli/config.ts';
 import { installAll, parseOnly } from './cli/install.ts';
 import { runCommand } from './cli/run.ts';
@@ -17,8 +19,11 @@ Usage:
   telepathy status
   telepathy doctor
   telepathy install [--dry-run] [--only a,b] [--remove-legacy]
-  telepathy config [auto-update on|off]
+  telepathy config [auto-update|organize-history on|off]
+  telepathy config cleanup-days <days|off>
   telepathy run [--list] [--tui | --headless] [--install] [--name X] [--cwd D] <agent> [args...]
+${CONSOLE_HELP}
+${HISTORY_HELP}
   telepathy ps
   telepathy stop <name>
   telepathy bridge [start|stop|status|watch|pair|forget|add|remove|name]
@@ -61,6 +66,14 @@ async function main(argv: string[]): Promise<number> {
     console.log(VERSION);
     return 0;
   }
+  if (cmd === 'web-host') {
+    const { serveWeb } = await import('./web/server.ts');
+    await serveWeb();
+    return 0;
+  }
+  if (cmd === 'history' || cmd === 'cleanup') return historyCommand(cmd, rest);
+  const action = consoleCommand(cmd);
+  if (action) return runConsole(action, rest);
   if (cmd === 'setup') {
     const { setupCommand } = await import('./cli/setup.ts');
     return setupCommand(rest);

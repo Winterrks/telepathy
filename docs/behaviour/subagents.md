@@ -11,6 +11,28 @@ start_agent(harness: "codex", description: "Review auth changes", prompt: "Revie
   Transcript: ~/.telepathy/agents/codex-review-auth-changes/transcript.md
 ```
 
+Use `list_options` to discover installed harnesses and model IDs before starting a session. The filters are
+`harness` and `device` (also called `environment`). Without filters, the tool checks this machine and all
+trusted devices, reporting any offline or unavailable devices individually. The result includes a
+`structuredContent.devices` array. Discovery prefers a live session or `session/options` and may open a
+short session without prompting it when the adapter lacks that method.
+
+```
+list_options(harness: "codex", device: "local")
+start_agent(harness: "codex", description: "Interactive review", foreground: true)
+set_model(agent: "codex:interactive-review", effort: "high")
+```
+
+`foreground: true` opens the [session dashboard](console.md) directly on this agent on the parent's device.
+Omit `prompt` in this mode if the person wants to write the first message. The parent still controls
+permissions and receives the agent's reports. A start result includes the `telepathy web` command for that
+agent. In Claude Code the task carries it in the immediate response.
+
+`set_model` accepts a model, effort or both. Only the agent's parent can use this tool. An idle agent
+applies a change immediately. A busy one schedules it between turns and writes the outcome to the transcript.
+A model can change the effort choices. If the harness accepts the model but refuses the effort, check the
+current settings in the error. A model change leaves the permission mode alone.
+
 - **What runs:** the harness in its ACP mode under a small detached host (`agent.mjs`), with telepathy's tools when
   that harness has the plugin. It is a session like any other: it shows in `list_peers` and `telepathy ps`, and anyone
   can message it.
@@ -25,8 +47,9 @@ start_agent(harness: "codex", description: "Review auth changes", prompt: "Revie
   ends.
   Messages from its parent tell the subagent not to reply with `send_message`; if it still calls `send_message` to its
   parent during a turn, that text is held and included in the turn's final report instead of sent twice.
-- **Transcript:** `~/.telepathy/agents/<harness>-<name>/transcript.md`, with the task, each message it got, its text,
-  and its tool calls.
+- **Transcript.** `~/.telepathy/agents/<harness>-<name>/transcript.md` contains the task, messages observed by the
+  host, agent text, tool names and statuses, permissions and delivery notes. The native session ID is what the
+  harness loads on resume. See [Session history](history.md) for storage, archiving and retention.
 - **Mode, model, effort:** set over ACP from what the harness offers on `session/new`. The agent runs in auto mode:
   its harness's own (`auto`, Copilot's `autopilot`, Devin's `smart`, Codex's `agent` ("Auto review"); never a bypass or yolo mode), or telepathy's
   for a harness with none over ACP (Cursor, OpenCode, Kilo; see [Fewer permission requests](#fewer-permission-requests)). `model` matches an id or a

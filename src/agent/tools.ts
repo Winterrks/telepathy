@@ -8,12 +8,15 @@ import { type Party, partyOf } from '../core/messages.ts';
 import { ensureDir, envDurationMs, readJson, stateDir, writeJsonAtomic } from '../core/paths.ts';
 import { listPeers, type Peer, slugify } from '../core/peers.ts';
 import { isAlive } from '../core/proc.ts';
+import { historyBusy, restoreHistory } from '../history/storage.ts';
+import { webHint } from '../web/launch.ts';
 import { removeCleanWorktree } from './worktree.ts';
 import { type PermissionPolicy, readPolicy, updatePolicy } from './policy.ts';
 import { sandboxSpawnBlock } from '../core/sandbox-launch.ts';
 import type { ToolResult } from '../core/tools.ts';
 import {
   agentDir,
+  consoleId,
   agentsDir,
   type AgentEntry,
   type AgentSpec,
@@ -27,6 +30,8 @@ import {
   permissionWaitMs,
   type PermissionRequest,
   readState,
+  readSpec,
+  retiredDir,
   transcriptFile,
   type Worktree,
   writeSpec,
@@ -54,6 +59,7 @@ export interface StartArgs {
   prompt: string;
   description: string;
   name?: string;
+  foreground?: boolean;
   model?: string;
   effort?: string;
   cwd?: string;
@@ -93,7 +99,7 @@ function claimDir(dir: string): boolean {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
   const state = readState(dir);
-  if (hostAlive(state)) return false;
+  if (hostAlive(state) || historyBusy(dir) || fs.existsSync(path.join(dir, 'resuming'))) return false;
   if (!state) {
     let age = 0;
     try {
@@ -103,14 +109,18 @@ function claimDir(dir: string): boolean {
     }
     if (age < startWaitMs() + 10_000) return false;
   }
-  // Moved aside first, so of two starts reusing it, one makes the new folder and the other moves on.
-  const aside = `${dir}.old-${process.pid}-${Date.now().toString(36)}`;
+  // Keep the native id and transcript when a new launch reuses the address. Cleanup can then verify the
+  // older conversation independently instead of losing the only record that Telepathy started it.
+  const previous = readSpec(dir);
+  const aside = previous
+    ? path.join(ensureDir(retiredDir()), consoleId(previous))
+    : `${dir}.old-${process.pid}-${Date.now().toString(36)}`;
   try {
     fs.renameSync(dir, aside);
   } catch {
     return false;
   }
-  fs.rmSync(aside, { recursive: true, force: true });
+  if (!previous) fs.rmSync(aside, { recursive: true, force: true });
   try {
     fs.mkdirSync(dir);
     return true;
@@ -143,6 +153,7 @@ function makeWorktree(cwd: string, harness: string, slug: string): Worktree & { 
 /** Who an agent is started for: a session here, or one on another device through this device's bridge. */
 export interface AgentParent {
   party: Party;
+  standalone?: boolean;
   /** Its folder, where the agent works unless the call names another. */
   cwd?: string;
   remote?: AgentSpec['remote'];
@@ -177,7 +188,7 @@ export function launchAgent(parent: AgentParent, args: StartArgs): Launched {
     const hint = known.acp.installHint ? ` Install it with \`${known.acp.installHint}\`.` : '';
     return fail(`Not started: ${agentLabel(harness)} needs \`${known.acp.bin}\` on PATH for ACP, and it is not there.${hint}`);
   }
-  if (!args.prompt.trim()) return fail('Not started: the prompt is empty.');
+  if (!parent.standalone && args.foreground !== true && !args.prompt.trim()) return fail('Not started: the prompt is empty.');
 
   let cwd = path.resolve(args.cwd ?? parent.cwd ?? process.cwd());
   let isDir = false;
@@ -217,6 +228,8 @@ export function launchAgent(parent: AgentParent, args: StartArgs): Launched {
     isolation: args.isolation,
     worktree,
     parent: parent.party,
+    nativeOwned: true,
+    ...(parent.standalone ? { origin: 'cli' } : {}),
     ...(parent.process && !parent.remote ? { parentProcess: parent.process } : {}),
     ...(parent.remote ? { remote: parent.remote } : {}),
     createdAt: new Date().toISOString(),
@@ -241,7 +254,7 @@ function spawnHost(dir: string, cwd: string): { child: ChildProcess; spawnError:
 }
 
 /** Waits for a spawned host to be ready. Stops it, and says why, when it fails or takes too long. */
-async function awaitHost(dir: string, child: ChildProcess, spawnError: () => string | undefined): Promise<{ state: AgentState } | { error: string }> {
+export async function awaitHost(dir: string, child: ChildProcess, spawnError: () => string | undefined): Promise<{ state: AgentState } | { error: string }> {
   const deadline = Date.now() + startWaitMs();
   while (Date.now() < deadline) {
     const state = readState(dir);
@@ -305,6 +318,12 @@ export async function resumeStoppedAgent(self: Peer, to: string): Promise<Resume
     if (!fs.existsSync(spec.cwd)) {
       return { error: `Not delivered: ${address} has stopped, and its folder ${spec.cwd} is gone, so it can't be resumed. Start a new agent with start_agent to go on.` };
     }
+    if (historyBusy(dir)) return { error: 'History maintenance is in progress. Try again when it finishes.' };
+    try {
+      await restoreHistory({ dir, spec, state: before });
+    } catch (e) {
+      return { error: `Not delivered: could not restore ${address} from its archive. ${(e as Error).message}` };
+    }
     // What the last run left: an open task marker of a server that is gone, permission requests nobody answers now.
     fs.rmSync(path.join(dir, 'task'), { recursive: true, force: true });
     fs.rmSync(permissionsDir(dir), { recursive: true, force: true });
@@ -352,7 +371,7 @@ export function policyLine(policy: PermissionPolicy | undefined, noAutoMode: boo
 export function startedText(
   spec: Pick<AgentSpec, 'harness' | 'cwd' | 'worktree'>,
   state: AgentState & { policy?: PermissionPolicy },
-  where: { address: string; ref: string; transcript: string; on?: string },
+  where: { address: string; ref: string; transcript: string; on?: string; standalone?: boolean },
 ): string {
   const settings = state.settings?.length ? state.settings.join(', ') : 'its default settings';
   return [
@@ -360,7 +379,7 @@ export function startedText(
     `Transcript: ${where.transcript}`,
     spec.worktree ? `It works in its own worktree on branch ${spec.worktree.branch}; an unchanged worktree is removed when it stops.` : '',
     policyLine(state.policy, state.noAutoMode, agentLabel(spec.harness)),
-    `It works in the background. When its turn ends, its final message arrives here as a message from it ` +
+    where.standalone ? 'This session stays running until you stop it with telepathy stop-agent.' : `It works in the background. When its turn ends, its final message arrives here as a message from it ` +
       `(kind="agent-result") with that transcript path. Don't wait or poll for it. Continue it with send_message to ` +
       `"${where.address}"; stop it with stop_agent when you no longer need it. If it stops (stop_agent, a crash, your ` +
       `session restarting), send_message to it resumes it in its saved conversation.`,
@@ -370,8 +389,8 @@ export function startedText(
     .join('\n');
 }
 
-export async function startAgentTool(self: Peer, args: StartArgs): Promise<ToolResult> {
-  const launched = launchAgent(parentOf(self), args);
+export async function startAgentTool(self: Peer, args: StartArgs, standalone = false): Promise<ToolResult> {
+  const launched = launchAgent({ ...parentOf(self), standalone }, args);
   if (!launched.ok) return failed(launched.text);
   const { dir, spec, child } = launched;
   const ready = await awaitHost(dir, child, launched.spawnError);
@@ -381,7 +400,8 @@ export async function startAgentTool(self: Peer, args: StartArgs): Promise<ToolR
   }
   const { state } = ready;
   return {
-    text: startedText(spec, { ...state, policy: readPolicy(dir) }, { address: state.address!, ref: state.peerId!, transcript: transcriptFile(dir) }),
+    text: startedText(spec, { ...state, policy: readPolicy(dir) }, { address: state.address!, ref: state.peerId!, transcript: transcriptFile(dir), standalone }) +
+      '\n' + await webHint(state.address!, consoleId(spec), args.foreground),
   };
 }
 

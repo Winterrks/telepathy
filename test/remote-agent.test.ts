@@ -78,6 +78,9 @@ describe('start_agent on another device', () => {
   test('a device starts agents only for devices its user allowed', async () => {
     const client = await connectServer(alpha.sb, 'claude', boss.pid, ROOT, undefined, env());
     try {
+      const denied = await client.callTool({ name: 'list_options', arguments: { environment: 'beta', harness: 'opencode' } });
+      assert.equal(denied.isError, true);
+      assert.match(toolText(denied), /allow-agents alpha/);
       const refused = await client.callTool({ name: 'start_agent', arguments: { harness: 'opencode', description: 'Too early', prompt: 'x', device: 'beta' } });
       assert.equal(refused.isError, true);
       assert.match(toolText(refused), /^Not started: beta does not let alpha start agents\. To allow it, run `telepathy bridge allow-agents alpha` on beta\.$/);
@@ -114,6 +117,57 @@ describe('start_agent on another device', () => {
       assert.match(stopped, /^Stopped opencode:remote-check@beta\. Transcript: .+transcript\.md on beta\.$/);
       assert.equal(state('opencode-remote-check').status, 'stopped');
     } finally {
+      await client.close();
+    }
+  });
+
+  test('harness discovery, live settings and operator prompts on a paired device are scoped to this device’s children', async () => {
+    const client = await connectServer(alpha.sb, 'claude', boss.pid, ROOT, undefined, env());
+    const here = cli(beta.env, 'start-agent', 'opencode', '--name', 'local-only');
+    assert.equal(here.status, 0, here.stderr);
+    try {
+      const options = await client.callTool({ name: 'list_options', arguments: { harness: 'opencode' } });
+      assert.match(toolText(options), /^local\n/);
+      assert.match(toolText(options), /beta\n  opencode  openai\/gpt-5.4/);
+      const list = cli(alpha.env, 'list-options', '--device', 'beta', 'opencode', '--json');
+      assert.deepEqual(JSON.parse(list.stdout).map((d: { device: string }) => d.device), ['beta']);
+      const started = await client.callTool({ name: 'start_agent', arguments: {
+        harness: 'opencode', description: 'Remote settings', prompt: 'Check the settings.', device: 'beta',
+      } });
+      const address = 'opencode:remote-settings@beta';
+      assert.match(toolText(started), /telepathy web opencode:remote-settings@beta/);
+      const changed = await client.callTool({ name: 'set_model', arguments: { agent: address, model: 'opus', effort: 'high' } });
+      assert.match(toolText(changed), /Applied model anthropic\/claude-opus-5-5, effort high/);
+      const rows = cli(alpha.env, 'agents', '--device', 'beta', '--json');
+      assert.equal(rows.status, 0, rows.stderr);
+      const data = JSON.parse(rows.stdout).sessions;
+      assert.deepEqual(data.map((s: {address: string}) => s.address), [address]);
+      assert.equal(data[0].effort, 'high');
+      assert.equal(cli(alpha.env, 'send', 'opencode:local-only@beta', 'should never arrive').status, 1);
+      const sent = cli(alpha.env, 'send', address, 'Check this message.');
+      assert.equal(sent.status, 0, sent.stderr);
+      assert.match(cli(alpha.env, 'transcript', address).stdout, /Check this message\./);
+      assert.match(cli(alpha.env, 'set-model', address, '--effort', 'low').stdout, /Applied effort low/);
+      const direct = cli(alpha.env, 'web', address, '--no-open');
+      assert.equal(direct.status, 0, direct.stderr);
+      const url = new URL(direct.stdout.trim());
+      assert.equal(decodeURIComponent(url.pathname), '/session/' + data[0].id);
+      const view = await fetch(url.origin + '/api/view', {
+        method: 'POST', headers: { authorization: 'Bearer ' + url.hash.slice(1), 'content-type': 'application/json' },
+        body: JSON.stringify({ id: data[0].id }),
+      });
+      const page = await view.json();
+      assert.equal(page.row.address, address);
+      assert.match(page.transcript.text, /Check this message\./);
+      assert.equal(page.settings.offer.effort.current, 'low');
+      await client.callTool({ name: 'stop_agent', arguments: { name: address } });
+      const cliStart = cli(alpha.env, 'start', 'opencode', '--device', 'beta', '--name', 'cli-remote');
+      assert.equal(cliStart.status, 0, cliStart.stderr);
+      assert.match(cli(alpha.env, 'send', 'opencode:cli-remote@beta', 'testing').stdout, /accepted/);
+      assert.match(cli(alpha.env, 'stop-agent', 'opencode:cli-remote@beta').stdout, /Stopped/);
+    } finally {
+      cli(beta.env, 'stop-agent', 'opencode:local-only');
+      cli(alpha.env, 'web', '--stop');
       await client.close();
     }
   });

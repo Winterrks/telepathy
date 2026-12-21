@@ -1,6 +1,6 @@
 # The telepathy command
 
-`telepathy` is a separate program from the plugin. It is published as **telepathy-cli** (the npm name `telepathy` is already taken). The plugin in this repository stays the private package OpenCode installs from git, still version 0.15.3. Requires Node 20 or newer.
+`telepathy` is a separate program from the plugin. It is published as **telepathy-cli** (the npm name `telepathy` is already taken). The plugin in this repository stays the private package OpenCode installs from git, still version 0.16.0. Requires Node 20 or newer.
 
 Install it and set up every agent CLI it finds:
 
@@ -19,11 +19,23 @@ telepathy run <agent> [args...]       # the agent in its ACP mode, under telepat
 telepathy run --tui <agent> [args...] # the vendor TUI itself
 telepathy run --list
 telepathy run --headless --name box <agent>
+telepathy web                         # See running ACP sessions
+telepathy web codex:api               # Open one transcript and send messages
+telepathy agents                      # List the same sessions in the terminal
+telepathy history organize            # Preview native history changes
+telepathy cleanup                     # Preview inactive records, 30 days by default
+telepathy config cleanup-days off     # Disable the daily retention check
+telepathy list-options                # Discover ACP models here and on allowed devices
 telepathy ps
 telepathy stop box
 telepathy bridge start                # reach sessions on your other devices (see Across devices)
 telepathy grokbot connect <name> <url> # a Grok Bot routine webhook as a session (see Grok Bot)
 ```
+
+See [Session dashboard and CLI](console.md) for all the session commands, including `start-agent`, `send`,
+`transcript`, `set-model`, `answer-permission` and `set-permission-mode`.
+
+[Session history](history.md) covers native grouping, local log compression and restoring a saved record.
 
 ## Setup
 

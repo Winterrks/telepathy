@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { webHint } from '../web/launch.ts';
 import { agentLabel } from '../core/agents.ts';
 import { sendMessage } from '../core/deliver.ts';
 import { readJson, writeJsonAtomic } from '../core/paths.ts';
@@ -11,6 +12,7 @@ import { agentsRequest, childAddress, findRemoteChild, launchRemoteAgent, type R
 import { claimEvent, openTask, type TaskEvent, taskOpen } from './task.ts';
 import {
   type AgentEntry,
+  consoleId,
   type AgentState,
   hostAlive,
   permissionAnswerFile,
@@ -288,12 +290,14 @@ export async function startAgentTask(self: Peer, args: StartArgs & { device?: st
     const taskId = freeId(childAddress(launched.child));
     const source = remoteSource(self, launched.device, launched.child, taskId, launched.agent);
     const task = createTask(taskId, source, `${source.label} is starting on ${launched.device.slug}: ${args.description}`);
+    task.note = await webHint(childAddress(launched.child), consoleId(launched.agent, launched.device.id), args.foreground);
     return answerOf(task);
   }
   const launched = launchAgent(parentOf(self), args);
   if (!launched.ok) return { text: launched.text, isError: true };
   const taskId = freeId(launched.address);
   const task = createTask(taskId, localSource({ dir: launched.dir, spec: launched.spec }, taskId, procStart), `${agentLabel(launched.spec.harness)} is starting: ${args.description}`);
+  task.note = await webHint(launched.address, consoleId(launched.spec), args.foreground);
   return answerOf(task);
 }
 

@@ -64,6 +64,7 @@ describe('start_agent as an MCP task (Claude Code)', () => {
       const started = await session.call('start_agent', { harness: 'opencode', description: 'Check auth tests', prompt: 'Run the auth tests.' });
       assert.equal(started.result?.resultType, 'task');
       assert.equal(started.result?.taskId, 'opencode:check-auth-tests');
+      assert.match(started.result?._meta?.['com.anthropic/agent-task']?.modelImmediateResponse, /telepathy web opencode:check-auth-tests/);
       assert.equal(started.result?.status, 'working');
       assert.match(started.result?.statusMessage, /^OpenCode is starting: Check auth tests$/);
 
@@ -86,6 +87,35 @@ describe('start_agent as an MCP task (Claude Code)', () => {
       assert.equal((await session.request('tasks/get', { taskId: 'nope' })).error?.code, -32602);
       await session.call('stop_agent', { name: 'opencode:check-auth-tests' });
     } finally {
+      await session.close();
+    }
+  });
+
+  test('foreground opens a transcript for a user-led session and the first direct prompt completes the task', async () => {
+    const opened = path.join(bin, 'opened');
+    for (const name of ['open', 'xdg-open']) {
+      fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(process.env.OPENED_PATH, new URL(process.argv[2]).pathname);\n`, { mode: 0o755 });
+    }
+    const session = claudeConnection(env({ OPENED_PATH: opened }));
+    const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(ROOT, 'cli/dist/telepathy.mjs'), ...args], { encoding: 'utf8', env: env() });
+    try {
+      await session.request('server/discover');
+      const started = await session.call('start_agent', { harness: 'opencode', description: 'Interactive review', foreground: true });
+      const agent = 'opencode:interactive-review';
+      assert.equal(started.result?.taskId, agent);
+      assert.match(started.result?._meta?.['com.anthropic/agent-task']?.modelImmediateResponse, /Opened opencode:interactive-review/);
+      assert.match(fs.readFileSync(opened, 'utf8'), /^\/session\/[a-f0-9]{32}$/);
+      await waitFor(() => {
+        try { return state(agent).status === 'ready'; } catch { return false; }
+      });
+      const send = cli('send', agent, 'Start the review now.');
+      assert.equal(send.status, 0, send.stderr);
+      const first = await session.settle(agent);
+      assert.equal(first.status, 'completed');
+      assert.match(first.result.content[0].text, /^Final report 1:/);
+      await session.call('stop_agent', { name: agent });
+    } finally {
+      cli('web', '--stop');
       await session.close();
     }
   });

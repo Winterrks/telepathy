@@ -5,6 +5,8 @@ import { partyOf } from '../core/messages.ts';
 import { ensureDir, readJson, stateDir, writeJsonAtomic } from '../core/paths.ts';
 import type { Peer } from '../core/peers.ts';
 import type { ToolResult } from '../core/tools.ts';
+import { webHint } from '../web/launch.ts';
+import { consoleId } from './spec.ts';
 import { VERSION } from '../core/version.ts';
 import type { AgentInfo, AgentReply, AgentRequest } from '../bridge/agents.ts';
 import { call } from '../bridge/client.ts';
@@ -116,18 +118,19 @@ export async function launchRemoteAgent(
   args: StartArgs,
   /** Set when the caller follows it as an MCP task: the task is open there from the start. */
   leaseMs?: number,
+  standalone = false,
 ): Promise<{ ok: true; device: RemoteDevice; agent: AgentInfo; child: RemoteChild } | { ok: false; text: string }> {
   const device = agentDevice(deviceName);
   if ('error' in device) return { ok: false, text: device.error };
   const { device: _ignored, ...rest } = args as StartArgs & { device?: string };
-  const reply = await agentsRequest(device, self, { op: 'start', args: rest, cwd: self.cwd, ...(leaseMs ? { leaseMs } : {}) }, 20_000);
+  const reply = await agentsRequest(device, self, { op: standalone ? 'start-cli' : 'start', args: rest, cwd: self.cwd, ...(leaseMs ? { leaseMs } : {}) }, 20_000);
   if (!reply.ok) return { ok: false, text: reply.error.startsWith('Not started') ? reply.error : `Not started: ${reply.error.replace(/\.$/, '')}.` };
   return { ok: true, device, agent: reply.agent, child: rememberChild(self, device, reply.agent) };
 }
 
 /** start_agent on another device, outside an MCP task: waits until the agent there is ready. */
-export async function startRemoteAgentTool(self: Peer, deviceName: string, args: StartArgs): Promise<ToolResult> {
-  const launched = await launchRemoteAgent(self, deviceName, args);
+export async function startRemoteAgentTool(self: Peer, deviceName: string, args: StartArgs, standalone = false): Promise<ToolResult> {
+  const launched = await launchRemoteAgent(self, deviceName, args, undefined, standalone);
   if (!launched.ok) return failed(launched.text);
   const { device, child } = launched;
   let agent = launched.agent;
@@ -144,8 +147,8 @@ export async function startRemoteAgentTool(self: Peer, deviceName: string, args:
           address,
           ref: `${state.peerId}@${device.slug}`,
           transcript: `${agent.transcript} on ${device.slug}`,
-          on: device.slug,
-        }) + old,
+          on: device.slug, standalone,
+        }) + old + '\n' + await webHint(address, consoleId(agent, device.id), args.foreground),
       };
     }
     if (state && !agent.alive) break;
