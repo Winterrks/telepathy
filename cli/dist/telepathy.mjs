@@ -1314,7 +1314,7 @@ var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    VERSION = true ? "0.16.1" : "0.0.0-dev";
+    VERSION = true ? "0.16.2" : "0.0.0-dev";
   }
 });
 
@@ -2077,6 +2077,15 @@ var init_update_all = __esm({
 
 // src/core/proc.ts
 import { execFileSync as execFileSync5 } from "node:child_process";
+function withProcessSnapshot(read) {
+  if (listing) return read();
+  listing = processTable(0);
+  try {
+    return read();
+  } finally {
+    listing = void 0;
+  }
+}
 function psCommand() {
   return process.env.TELEPATHY_PS_BIN || "ps";
 }
@@ -2085,7 +2094,11 @@ function clearProcessListCache() {
   argsCache = void 0;
 }
 function processTable(maxAgeMs = 500) {
+  if (listing) return listing;
   if (cache && Date.now() - cache.at < maxAgeMs) return cache.table;
+  return scanProcesses();
+}
+function scanProcesses() {
   const table = /* @__PURE__ */ new Map();
   let out = "";
   try {
@@ -2121,7 +2134,7 @@ function procStart(pid) {
 function isSameProcess(pid, recordedStart) {
   if (!isAlive(pid)) return false;
   if (!recordedStart) return true;
-  const current = processTable(0).get(pid)?.start;
+  const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === void 0 || current === recordedStart;
 }
 function commandLines(maxAgeMs = 500) {
@@ -2255,7 +2268,7 @@ function resolveCopilotPid(spawnedPid) {
   }
   return best;
 }
-var cache, commandLine, argsCache, isStreamJsonClaude;
+var cache, listing, commandLine, argsCache, isStreamJsonClaude;
 var init_proc = __esm({
   "src/core/proc.ts"() {
     "use strict";
@@ -45537,6 +45550,7 @@ init_installs();
 init_listing();
 init_paths();
 init_peers();
+init_proc();
 init_status();
 init_version();
 import { spawn as spawn15 } from "node:child_process";
@@ -45791,7 +45805,8 @@ function runJson(args, timeoutMs2 = 4e3) {
   const bin = tailscaleBin();
   if (!bin) return Promise.resolve(void 0);
   return new Promise((resolve) => {
-    execFile3(bin, args, { timeout: timeoutMs2, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    const env = process.env.TERM ? process.env : { ...process.env, TERM: "dumb" };
+    execFile3(bin, args, { env, timeout: timeoutMs2, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(void 0);
       try {
         resolve(JSON.parse(stdout));
@@ -45967,7 +45982,7 @@ function listenAddresses(settings) {
 }
 var lanAddresses = (settings) => listenAddresses(settings).filter((ip) => ip !== "127.0.0.1" && !isTailscaleIp(ip));
 function localPeersWire() {
-  return listPeers().map((peer) => ({
+  return withProcessSnapshot(() => listPeers().map((peer) => ({
     id: peer.id,
     agent: peer.agent,
     name: peer.name,
@@ -45976,7 +45991,7 @@ function localPeersWire() {
     status: statusText(peerStatus(peer)),
     delivery: deliveryHint(peer),
     startedAt: peer.procStart ?? peer.startedAt
-  }));
+  })));
 }
 var pairingOpen = () => {
   const open3 = readJson(path47.join(pairingDir(), "open.json"));
@@ -47197,7 +47212,7 @@ function render2(withMessages, now2 = Date.now()) {
   );
   if (daemon) lines.push(...versionLines(daemon, now2));
   const ours = daemon?.version ?? VERSION;
-  const local = listPeers();
+  const local = withProcessSnapshot(listPeers);
   lines.push("", `This device, ${local.length} session${local.length === 1 ? "" : "s"}:`);
   for (const peer of local) {
     const status = statusText(peerStatus(peer), now2);

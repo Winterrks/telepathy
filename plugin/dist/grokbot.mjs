@@ -329,7 +329,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.1" : "0.0.0-dev";
+var VERSION = true ? "0.16.2" : "0.0.0-dev";
 
 // src/core/codex-daemon.ts
 function clientFrame(text) {
@@ -564,11 +564,16 @@ import fs6 from "node:fs";
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";
 var cache;
+var listing;
 function psCommand() {
   return process.env.TELEPATHY_PS_BIN || "ps";
 }
 function processTable(maxAgeMs = 500) {
+  if (listing) return listing;
   if (cache && Date.now() - cache.at < maxAgeMs) return cache.table;
+  return scanProcesses();
+}
+function scanProcesses() {
   const table = /* @__PURE__ */ new Map();
   let out = "";
   try {
@@ -604,7 +609,7 @@ function procStart(pid) {
 function isSameProcess(pid, recordedStart) {
   if (!isAlive(pid)) return false;
   if (!recordedStart) return true;
-  const current = processTable(0).get(pid)?.start;
+  const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === void 0 || current === recordedStart;
 }
 var commandLine = (pid) => psField(pid, "args");

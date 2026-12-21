@@ -20,7 +20,10 @@ function runJson<T>(args: string[], timeoutMs = 4000): Promise<T | undefined> {
   const bin = tailscaleBin();
   if (!bin) return Promise.resolve(undefined);
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    // macOS Tailscale can treat a bridge revived from a GUI app as a GUI launch and print a
+    // notice instead of JSON. Supply a terminal type only to the CLI child when it is missing.
+    const env = process.env.TERM ? process.env : { ...process.env, TERM: 'dumb' };
+    execFile(bin, args, { env, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(undefined);
       try {
         resolve(JSON.parse(stdout) as T);

@@ -12,7 +12,7 @@ import { isAgent } from '../core/agents.ts';
 import { isNewer } from '../core/installs.ts';
 import type { Party } from '../core/messages.ts';
 import { listPeers } from '../core/peers.ts';
-import { procStart } from '../core/proc.ts';
+import { procStart, withProcessSnapshot } from '../core/proc.ts';
 import { peerStatus, statusText } from '../core/status.ts';
 import { VERSION } from '../core/version.ts';
 import {
@@ -196,7 +196,7 @@ const lanAddresses = (settings: BridgeSettings) => listenAddresses(settings).fil
 
 /** What this device tells a trusted device about its sessions. */
 export function localPeersWire(): RemotePeerWire[] {
-  return listPeers().map((peer) => ({
+  return withProcessSnapshot(() => listPeers().map((peer) => ({
     id: peer.id,
     agent: peer.agent,
     name: peer.name,
@@ -205,7 +205,7 @@ export function localPeersWire(): RemotePeerWire[] {
     status: statusText(peerStatus(peer)),
     delivery: deliveryHint(peer),
     startedAt: peer.procStart ?? peer.startedAt,
-  }));
+  })));
 }
 
 interface PairSession {

@@ -12,6 +12,15 @@ export interface ProcInfo {
 }
 
 let cache: { at: number; table: Map<number, ProcInfo> } | undefined;
+let listing: Map<number, ProcInfo> | undefined;
+
+/** Reuse one fresh set of start times within a synchronous peer listing. Never pin it across requests. */
+export function withProcessSnapshot<T>(read: () => T): T {
+  if (listing) return read();
+  listing = processTable(0);
+  try { return read(); }
+  finally { listing = undefined; }
+}
 
 /** `ps`, or `TELEPATHY_PS_BIN` when a test is counting how many times the process table is read. */
 export function psCommand(): string {
@@ -26,7 +35,12 @@ export function clearProcessListCache(): void {
 
 /** One `ps` call for the whole table; cached briefly because listing peers checks many pids. */
 export function processTable(maxAgeMs = 500): Map<number, ProcInfo> {
+  if (listing) return listing;
   if (cache && Date.now() - cache.at < maxAgeMs) return cache.table;
+  return scanProcesses();
+}
+
+function scanProcesses(): Map<number, ProcInfo> {
   const table = new Map<number, ProcInfo>();
   let out = '';
   try {
@@ -70,7 +84,9 @@ export function procStart(pid: number): string | undefined {
 export function isSameProcess(pid: number, recordedStart: string | undefined): boolean {
   if (!isAlive(pid)) return false;
   if (!recordedStart) return true;
-  const current = processTable(0).get(pid)?.start;
+  // A process may have appeared after the listing began. Recheck a missing PID, and always
+  // read fresh start times outside the listing (in particular, before signalling a process).
+  const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === undefined || current === recordedStart;
 }
 

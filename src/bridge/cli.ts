@@ -12,6 +12,7 @@ import { formatAgo } from '../core/listing.ts';
 import type { Message, Party } from '../core/messages.ts';
 import { ensureDir, readJson, writeJsonAtomic } from '../core/paths.ts';
 import { listPeers, peerRef } from '../core/peers.ts';
+import { withProcessSnapshot } from '../core/proc.ts';
 import { peerStatus, statusText } from '../core/status.ts';
 import { VERSION } from '../core/version.ts';
 import { agentsAllowed, setAgentsAllowed } from './agents.ts';
@@ -461,7 +462,7 @@ function render(withMessages: boolean, now = Date.now()): string {
   );
   if (daemon) lines.push(...versionLines(daemon, now));
   const ours = daemon?.version ?? VERSION;
-  const local = listPeers();
+  const local = withProcessSnapshot(listPeers);
   lines.push('', `This device, ${local.length} session${local.length === 1 ? '' : 's'}:`);
   for (const peer of local) {
     const status = statusText(peerStatus(peer), now);

@@ -89,7 +89,7 @@ var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    VERSION = true ? "0.16.1" : "0.0.0-dev";
+    VERSION = true ? "0.16.2" : "0.0.0-dev";
   }
 });
 
@@ -752,7 +752,11 @@ function psCommand() {
   return process.env.TELEPATHY_PS_BIN || "ps";
 }
 function processTable(maxAgeMs = 500) {
+  if (listing) return listing;
   if (cache && Date.now() - cache.at < maxAgeMs) return cache.table;
+  return scanProcesses();
+}
+function scanProcesses() {
   const table = /* @__PURE__ */ new Map();
   let out = "";
   try {
@@ -788,7 +792,7 @@ function procStart(pid) {
 function isSameProcess(pid, recordedStart) {
   if (!isAlive(pid)) return false;
   if (!recordedStart) return true;
-  const current = processTable(0).get(pid)?.start;
+  const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === void 0 || current === recordedStart;
 }
 function commandLines(maxAgeMs = 500) {
@@ -870,7 +874,7 @@ function descendantPids(root) {
   }
   return out;
 }
-var cache, commandLine, argsCache, isStreamJsonClaude;
+var cache, listing, commandLine, argsCache, isStreamJsonClaude;
 var init_proc = __esm({
   "src/core/proc.ts"() {
     "use strict";
@@ -5577,10 +5581,10 @@ async function inbox(agent, agentPid, input, event) {
   }
   if (statusFromHooks(agent) || agent === "codex") writeStatus(selfId, "busy");
   const overlap = touchedFilesNote(agent, agentPid, input);
-  const listing = agent === "qwen" && /PostToolUse/i.test(event) && input.tool_name === NATIVE_TOOLS.qwen?.list ? nativeListingBlock("qwen", selfId) : void 0;
+  const listing2 = agent === "qwen" && /PostToolUse/i.test(event) && input.tool_name === NATIVE_TOOLS.qwen?.list ? nativeListingBlock("qwen", selfId) : void 0;
   const hostedMidTurn = /PostToolUse/i.test(event) && agent !== "codex" && isHosted(selfId) && !claudeSocketArmed(selfId);
   if (!hostedMidTurn && (hasListener(selfId) || socketOwnsDelivery(selfId))) {
-    const parts2 = [listing ?? "", overlap ?? ""].filter(Boolean);
+    const parts2 = [listing2 ?? "", overlap ?? ""].filter(Boolean);
     if (parts2.length) reply(shape.context(parts2.join("\n\n"), event));
     return;
   }
@@ -5594,7 +5598,7 @@ async function inbox(agent, agentPid, input, event) {
   const messages = claimInbox(selfId, hostInjected);
   if (messages.length) debugLog("hook", `${agent} ${event}: delivered ${messages.map((m) => m.id).join(", ")}`);
   const wake = hostedMidTurn ? void 0 : waiterReminder(agent, agentPid);
-  const parts = [listing ?? "", messages.length ? formatForContext(messages) : "", overlap ?? "", wake ?? ""].filter(Boolean);
+  const parts = [listing2 ?? "", messages.length ? formatForContext(messages) : "", overlap ?? "", wake ?? ""].filter(Boolean);
   if (parts.length) reply(shape.context(parts.join("\n\n"), event));
 }
 function endedNormally(input) {
@@ -5637,7 +5641,7 @@ function nativeListingBlock(agent, selfId) {
   const tools = NATIVE_TOOLS[agent];
   if (!tools) return void 0;
   const others = listPeers().filter((p) => p.id !== selfId && p.agent !== agent);
-  const remote = remoteListings().filter((listing) => listing.online && listing.peers.length);
+  const remote = remoteListings().filter((listing2) => listing2.online && listing2.peers.length);
   if (!others.length && !remote.length) return void 0;
   const sections = [];
   if (others.length) {
@@ -5663,10 +5667,10 @@ function listAgents2(agentPid, input) {
   if (!block) return;
   const response = input.tool_response;
   if (typeof response?.listing === "string") {
-    const listing = `${response.listing.trimEnd()}
+    const listing2 = `${response.listing.trimEnd()}
 
 ${block}`;
-    print({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...response, listing } } });
+    print({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...response, listing: listing2 } } });
     return;
   }
   print({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: block } });

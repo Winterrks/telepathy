@@ -862,7 +862,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.1" : "0.0.0-dev";
+var VERSION = true ? "0.16.2" : "0.0.0-dev";
 
 // src/core/codex-daemon.ts
 function clientFrame(text) {
