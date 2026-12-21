@@ -25,6 +25,11 @@ The dashboard lists live [subagents](subagents.md), `telepathy start-agent` sess
 sessions using ACP, including `run --headless --acp`. A standalone vendor app, `run --tui`, a non-ACP
 headless session or a temporary discovery or permission reviewer session stays out of the list.
 
+The conversation groups tool calls under expandable rows. A command that spans several lines stays
+together, including on an existing agent. **Earlier activity** holds the beginning of a page when it
+starts partway through a section. Load the previous page to join the two parts. Raw view and downloads
+preserve the recorded text.
+
 The host keeps the transcript and owns the connection to the harness. A browser tab follows that launch,
 even if another agent later uses the same name. The latest 64 KiB appear first. Use **Load earlier messages**
 to read farther back or choose **Show raw transcript** for the host's Markdown. Reading a transcript
@@ -94,6 +99,10 @@ URL out of shared messages and logs. `webui` and `open` also work in place of `w
 The bridge, plugin servers, long-running monitors, sidecars and hosted agents share one server per
 `TELEPATHY_HOME`. Startup opens no browser tabs. Run `telepathy status` to see whether it is running.
 `telepathy web` opens the existing server or starts one on demand if you have no session open.
+
+When you run `telepathy web` after an upgrade, the new dashboard can take over the previous local
+address and private link. Refresh an existing tab to load the updated interface. The background check
+leaves an existing dashboard alone.
 
 Closing every browser tab leaves the server running as long as a Telepathy process is alive. If the
 server exits unexpectedly, a running host checks for it every 30 seconds and starts it again. Reopen

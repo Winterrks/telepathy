@@ -497,21 +497,23 @@ describe('telepathy plugin', () => {
     write(opencodePkg, manifest('0.2.0'));
     write(kiloPkg, manifest('0.1.0'));
     write(path.join(home, '.local', 'share', 'devin', 'cli', 'plugins', 'cache', 'github.com_Winterrks_telepathy_plugin-1', '0.4.1', '.devin-plugin', 'plugin.json'), manifest('0.4.1'));
-    // Antigravity reinstalls by rewriting the bundled version; OpenCode reinstalls into its emptied cache;
+    // Antigravity reinstalls by rewriting the bundled version; OpenCode installs into its staging cache;
     // Kilo's config load doesn't reinstall anything; Devin isn't on PATH. The leftover Gemini extension is not updated.
     const script = (body: string) => `#!/usr/bin/env node\nconst fs = require('node:fs');\n${body}\n`;
     write(path.join(bin, 'agy'), script(`let text = fs.readFileSync(${JSON.stringify(agyBundle)}, 'utf8'); fs.writeFileSync(${JSON.stringify(agyBundle)}, text.replace('0.4.4', '0.6.0'));`));
-    write(path.join(bin, 'opencode'), script(`fs.mkdirSync(${JSON.stringify(path.dirname(opencodePkg))}, { recursive: true }); fs.writeFileSync(${JSON.stringify(opencodePkg)}, ${JSON.stringify(manifest('0.6.0'))});`));
+    write(path.join(bin, 'opencode'), script(`const path = require('node:path');
+      const file = path.join(process.env.XDG_CACHE_HOME, ${JSON.stringify(path.relative(path.join(home, '.cache'), opencodePkg))});
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, ${JSON.stringify(manifest('0.6.0'))});`));
     write(path.join(bin, 'kilo'), script(''));
     for (const f of fs.readdirSync(bin)) fs.chmodSync(path.join(bin, f), 0o755);
-    const env = { ...sb.env, PATH: `${bin}:${path.dirname(process.execPath)}` };
+    const env = { ...sb.env, TELEPATHY_LATEST_VERSION: '0.6.0', PATH: `${bin}:${path.dirname(process.execPath)}` };
     try {
       const dry = spawnSync(process.execPath, [path.join(DIST, 'update-all.mjs'), '--dry-run'], { env, encoding: 'utf8' });
       assert.equal(dry.status, 0, dry.stderr);
       assert.match(dry.stdout, /^telepathy is installed in: Devin CLI 0\.4\.1, Antigravity 0\.4\.4, OpenCode 0\.2\.0, Kilo Code 0\.1\.0\.\n/);
       assert.match(dry.stdout, /- Antigravity: `agy plugin install https:\/\/github.com\/Winterrks\/telepathy\/tree\/main\/antigravity`\n/);
       assert.doesNotMatch(dry.stdout, /Would remove/);
-      assert.match(dry.stdout, /- OpenCode: clear its package cache and run `opencode debug config` to reinstall\n/);
+      assert.match(dry.stdout, /- OpenCode: stage a fresh package cache and run `opencode debug config` to reinstall\n/);
       assert.equal(fs.existsSync(leftover), true, 'a dry run leaves the Gemini extension');
       assert.match(fs.readFileSync(agyBundle, 'utf8'), /0\.4\.4/);
 

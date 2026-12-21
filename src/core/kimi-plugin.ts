@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { kimiHome, outsideIsolatedHome, readKimiInstalled, type KimiPluginEntry } from './installs.ts';
+import { isNewer, kimiHome, outsideIsolatedHome, readKimiInstalled, type KimiPluginEntry } from './installs.ts';
 
 /**
  * Kimi Code has no plugin subcommand; `/plugins install <url>` runs only inside a session. This does what that
@@ -83,12 +83,13 @@ function writeInstalled(plugins: KimiPluginEntry[]): void {
 }
 
 /** Installs telepathy into Kimi Code, or updates the copy it has. `dryRun` resolves but writes nothing. */
-export async function installKimiPlugin(options: { dryRun?: boolean } = {}): Promise<KimiResult> {
+export async function installKimiPlugin(options: { dryRun?: boolean; target?: string } = {}): Promise<KimiResult> {
   const home = kimiHome();
   if (outsideIsolatedHome(home)) return { ok: false, output: `left unchanged: ${home} is outside this TELEPATHY_HOME` };
   const installed = readKimiInstalled() ?? { version: 1, plugins: [] };
   const existing = installed.plugins.find((plugin) => plugin?.id === ID);
   if (existing && existing.source !== 'github') {
+    if (options.target) return { ok: false, output: 'Kimi uses a local copy. Update that folder manually.' };
     return { ok: true, output: `Kimi Code loads telepathy from ${existing.root} (${existing.source ?? 'a local folder'}); update that copy yourself` };
   }
   const originalSource = existing?.originalSource || DEFAULT_SOURCE;
@@ -101,6 +102,7 @@ export async function installKimiPlugin(options: { dryRun?: boolean } = {}): Pro
     const managed = path.join(home, 'plugins', 'managed', ID);
     const current = existing ? readManifestVersion(existing.root) : undefined;
     if (existing && existing.github?.installedSha === sha && current) {
+      if (options.target && isNewer(options.target, current)) throw new Error('Kimi release is still at ' + current);
       return { ok: true, output: `already at ${ref.value} (${sha.slice(0, 12)})`, version: current, changed: false };
     }
     if (options.dryRun) return { ok: true, output: `would download ${owner}/${repo}@${ref.value} (${sha.slice(0, 12)}) into ${managed}` };
@@ -119,6 +121,10 @@ export async function installKimiPlugin(options: { dryRun?: boolean } = {}): Pro
       execFileSync('tar', ['-xzf', archive, '-C', staging, '--strip-components=1'], { stdio: 'ignore' });
       const version = readManifestVersion(staging);
       if (!version) throw new Error('the download has no .kimi-plugin/plugin.json');
+      if (options.target && isNewer(options.target, version)) throw new Error('Kimi release is still at ' + version);
+      if (current && isNewer(current, version)) throw new Error('refusing to downgrade the Kimi plugin');
+      if (existing && fs.existsSync(path.join(existing.root, 'plugin/dist/server.mjs')) &&
+          !fs.existsSync(path.join(staging, 'plugin/dist/server.mjs'))) throw new Error('incomplete Kimi plugin');
       try {
         fs.renameSync(managed, previous);
         moved = true;

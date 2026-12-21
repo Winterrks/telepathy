@@ -1,3 +1,4 @@
+import { transcriptBlocks } from './transcript.ts';
 import type { SessionRow, SessionView } from '../agent/console.ts';
 import type { SessionList } from '../bridge/console.ts';
 import type { LiveSettings } from '../acp/controls.ts';
@@ -296,25 +297,26 @@ function prose(text: string) {
   }
   return block;
 }
-function toolActivity(data: string[]) {
-  const details = el('details', 'tools');
-  const summary = el('summary', 'toolsummary');
-  const count = data.filter((s) => s.startsWith('- tool:')).length;
-  const last = data.at(-1)?.replace(/^\s*- (?:tool: )?/, '') ?? '';
-  const arrow = icon('chevron');
-  arrow.classList.add('chevron');
-  summary.append(arrow, icon('terminal'), el('span', 'clip', count > 1 ? `${count} tool calls · ${last}` : last));
-  details.append(summary, el('pre', '', data.join('\n')));
-  return details;
-}
-
 function readTranscript(text: string) {
   const nodes: HTMLElement[] = [];
-  let author = '', time = '', lines: string[] = [], tools: string[] = [];
-  function flush() {
-    const body = lines.join('\n').trim();
-    lines = [];
-    if (!body) return;
+  for (const block of transcriptBlocks(text, start > 0)) {
+    if (block.kind === 'event') {
+      nodes.push(el('div', 'event', block.text));
+      continue;
+    }
+    if (block.kind === 'activity') {
+      const details = el('details', 'tools');
+      const summary = el('summary', 'toolsummary');
+      const label = block.count ? `${block.count} tool call${block.count === 1 ? '' : 's'}` :
+        block.partial ? 'Earlier activity' : 'Activity details';
+      const arrow = icon('chevron');
+      arrow.classList.add('chevron');
+      summary.append(arrow, icon('terminal'), el('span', 'clip', label));
+      details.append(summary, el('pre', '', block.text));
+      nodes.push(details);
+      continue;
+    }
+    const { author, time, text: body } = block;
     let message = body;
     let label = author;
     const wrapped = /^<telepathy-peer-message [^>]+>/.test(body);
@@ -348,32 +350,6 @@ function readTranscript(text: string) {
     }
     nodes.push(group);
   }
-  function flushTools() {
-    if (tools.length) nodes.push(toolActivity(tools));
-    tools = [];
-  }
-  for (const line of text.split('\n')) {
-    if (/^(?:- tool:|  - .+: (?:completed|failed)$)/.test(line)) {
-      flush();
-      tools.push(line);
-      continue;
-    }
-    if (line.trim()) flushTools();
-    const header = /^## (.{1,200}) · (\d{1,2}:\d\d[^\n]*)$/.exec(line);
-    if (header) {
-      flush();
-      author = header[1];
-      time = header[2];
-    } else if (/^(?:# .+ agent: |# Resumed by a message |Started by |— (?:turn ended|stopped|not resumed)|> (?:Reported to |Not delivered|Settings change|Applied |Sending that result)|- (?:permission requested|reviewing|allowed without asking):)/.test(line)) {
-      flush();
-      author = time = '';
-      if (!/^(?:— turn ended: end_turn|# .+ agent: |Started by |# Resumed by a message |> Reported to )/.test(line)) {
-        nodes.push(el('div', 'event', line.replace(/^[>#] /, '')));
-      }
-    } else lines.push(line);
-  }
-  flush();
-  flushTools();
   return nodes;
 }
 
@@ -409,7 +385,7 @@ function renderTranscript(prepend = false) {
       const existing = root.children[i];
       if (!existing) root.append(node);
       else if (existing.className !== node.className || existing.tagName !== node.tagName || existing.textContent !== node.textContent) {
-        if (node instanceof HTMLDetailsElement && (open.has(node.textContent) || existing.matches('details[open]'))) node.open = true;
+        if (node instanceof HTMLDetailsElement && (open.has(node.textContent) || (!prepend && existing.matches('details[open]')))) node.open = true;
         existing.replaceWith(node);
       }
     }
@@ -505,7 +481,7 @@ function settingsUI(settings: LiveSettings | undefined) {
     selector.title = current || 'Use the adapter default';
   }
   $('fixed').textContent = fixed.join(' · ');
-  const note = row?.legacy ? 'Older host · peer messages only' : row?.parent ? `Reports to ${row.parent}` :
+  const note = row?.legacy ? 'You can send messages. Model and effort are fixed for this session.' : row?.parent ? `Reports to ${row.parent}` :
     !settings?.offer.model?.choices.length ? 'Model set by the adapter' : '';
   $('settingsNote').textContent = note;
 }

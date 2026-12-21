@@ -1,6 +1,6 @@
 # The telepathy command
 
-`telepathy` is a separate program from the plugin. It is published as **telepathy-cli** (the npm name `telepathy` is already taken). The plugin in this repository stays the private package OpenCode installs from git, still version 0.16.2. Requires Node 20 or newer.
+`telepathy` is a separate program from the plugin. It is published as **telepathy-cli** (the npm name `telepathy` is already taken). The plugin in this repository stays the private package OpenCode installs from git, still version 0.16.3. Requires Node 20 or newer.
 
 Install it and set up every agent CLI it finds:
 
@@ -69,23 +69,35 @@ sets, is not checked. `telepathy doctor` marks a held program `held by macOS` an
 
 ## Auto-update
 
-Auto-update runs at most once a day, from a session-start hook, the MCP server and the [bridge](devices.md), in a detached process. When the bridge sees a newer version on one of your other devices, it runs the check at once instead (at most once an hour for each version). It does not block the session. Failures are written to `auto-update.log` in the state directory (`TELEPATHY_HOME`, or `~/.telepathy`). `TELEPATHY_AUTO_UPDATE=0` wins, and each harness's MCP config forwards that variable (Codex only forwards names listed in `env_vars`). A `TELEPATHY_HOME` other than `~/.telepathy` is a sandbox: auto-update does not touch installs outside it. `telepathy update` skips a copy that is already the current version, and it prints the Codex restart note only when a version changed. When `telepathy-cli` is installed globally (`npm root -g`) and npm has a newer version, `telepathy update` and auto-update also run `npm install -g telepathy-cli@<version>`; a CLI run from a git checkout is left alone.
+Auto-update normally checks once a day in a background process. A session-start hook, the MCP server
+or the bridge can start the check. When a trusted bridge advertises a newer version, the local bridge
+can check sooner, up to once an hour for that version. Each device uses its own package sources.
+`TELEPATHY_AUTO_UPDATE=0` overrides the config setting. Check `~/.telepathy/auto-update.log` for results.
 
 ## Updating every agent
 
-Each agent keeps its own copy of telepathy, so an update in one doesn't reach the others. Every copy ships a script
-that updates all of them with each agent's own update command:
+Run `telepathy update` to update the global npm CLI and every detected Telepathy plugin on this
+device. Use `telepathy update --dry-run` to preview the plan. A missing plugin needs `telepathy setup`.
+Any installed plugin's bundled updater also works.
 
 ```sh
 node ~/.claude/plugins/cache/telepathy/telepathy/<version>/dist/update-all.mjs
 ```
 
-Any installed copy's `dist/update-all.mjs` works the same; add `--dry-run` to see what it would run. It needs the
-network (the agents fetch from GitHub), answers yes to Qwen's update confirmation, and reinstalls OpenCode 1.x
-and Kilo Code by clearing their package cache. OpenCode 2's `opencode plugin update` doesn't see git plugins, so its
-package folder is moved aside and `opencode plugin add` reinstalls it; the old copy comes back if nothing was
-reinstalled. Kimi Code's copy is replaced the way its `/plugins install` does it. Restart running sessions afterwards to load the new version. Grok and
-Cursor load Claude Code's copy, so they follow Claude Code. When an agent's copy is older than the newest one on this
-machine, telepathy's tools say so in a `<telepathy-note kind="setup">` note that includes this command.
+Manual and automatic updates share a lock. A separate `TELEPATHY_HOME` limits updates to installations
+in that profile. The updater leaves npm links to source checkouts alone. It stages the global CLI under
+a temporary npm prefix, checks the executable's version before and after the switch, and restores the
+previous package if validation fails. A plugin failure still allows the other plugins and CLI to update.
 
-The same updates are `telepathy update` (and `telepathy update --dry-run`) once the [command](#the-telepathy-command) is installed.
+Each harness uses its own update command. The updater checks the resulting files and versions and keeps
+a backup of managed plugin folders during replacement. Versioned plugin paths removed by an installer
+are restored for open sessions. OpenCode 2 installs its new timestamped package alongside older copies.
+OpenCode 1 and Kilo prepare a replacement in a separate cache. Kimi uses its managed installation.
+Grok and Cursor can import Claude Code's copy. Independent installations are checked separately.
+If Cursor only refreshes its marketplace index, finish the plugin update in Cursor's `/plugin` tab.
+
+A failed verification is reported. Recovery covers managed package files. External marketplace state,
+manually maintained folders and changes made independently by a harness may require attention.
+Only previously approved Codex hooks are approved again. The updater checks the device ID, dashboard
+link and running hosted session records after updating. It reports a stopped or changed host without
+restarting it or overwriting its identity. Open sessions keep the code they loaded until they restart.

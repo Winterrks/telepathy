@@ -112,6 +112,26 @@ process.env.FAKE_ARGV0='opencode';import(process.env.FAKE_HARNESS_FILE);
     await waitStopped(initial);
   });
 
+  test('an explicit open upgrades a legacy dashboard on its existing URL, keeping agents and tabs connected', async () => {
+    const bridge = start('bridge', 'run');
+    const before = await ready();
+    const legacy = { ...before };
+    delete legacy.version;
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    await delay(watch * 2);
+    assert.equal(host()?.pid, before.pid, 'background startup leaves an existing server alone');
+    const url = new URL(run('web', '--no-open'));
+    const after = await ready(before.pid);
+    assert.ok(after.version);
+    assert.equal(after.port, before.port);
+    assert.ok(before.key === after.key && url.hash.slice(1) === before.key);
+    assert.ok(bridge.pid && isAlive(bridge.pid));
+    assert.equal(fs.existsSync(env.TEST_OPENED), false);
+    await checkRunning(after);
+    await stop(bridge);
+    await waitStopped(after);
+  });
+
   test('concurrent plugin servers and a CLI agent share the server until the last process exits', async () => {
     const parent = fakeAgent();
     children.push(parent);

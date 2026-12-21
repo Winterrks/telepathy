@@ -4,10 +4,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { envDurationMs, readJson, writeJsonAtomic } from '../core/paths.ts';
+import { VERSION } from '../core/version.ts';
 import { procStart } from '../core/proc.ts';
 import { listSessions, sendCommand, viewSession } from '../bridge/console.ts';
 import { hasWebOwners } from './runtime.ts';
-import { origin, pauseWeb, webFile, webPaused, type WebHost } from './launch.ts';
+import { origin, pauseWeb, takeOverWeb, webFile, webPaused, type WebHost } from './launch.ts';
 
 type Assets = Record<string, [string, string]>;
 declare const __TELEPATHY_WEB__: Assets;
@@ -18,12 +19,12 @@ async function assets(): Promise<Assets> {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const read = (file: string) => fs.readFileSync(path.join(here, file), 'utf8');
   const esbuild = 'esbuild';
-  const { transform } = await import(esbuild);
-  const app = await transform(read('client.ts'), { loader: 'ts', target: 'es2022' });
+  const { build } = await import(esbuild);
+  const app = await build({ entryPoints: [path.join(here, 'client.ts')], bundle: true, write: false, target: 'es2022' });
   return {
     '/': ['text/html', read('index.html')],
     '/style.css': ['text/css', read('style.css')],
-    '/client.js': ['text/javascript', app.code],
+    '/client.js': ['text/javascript', app.outputFiles[0].text],
     '/logo.svg': ['image/svg+xml', read('logo.svg')],
   };
 }
@@ -43,7 +44,11 @@ async function bodyOf(req: http.IncomingMessage) {
 
 export async function serveWeb(): Promise<void> {
   const files = await assets();
-  const host: WebHost = { pid: process.pid, procStart: procStart(process.pid), port: 0, key: crypto.randomBytes(32).toString('hex'), tracksOwners: true };
+  const previous = await takeOverWeb();
+  const host: WebHost = {
+    pid: process.pid, procStart: procStart(process.pid), version: VERSION, tracksOwners: true,
+    port: previous?.port ?? 0, key: previous?.key ?? crypto.randomBytes(32).toString('hex'),
+  };
   let used = Date.now();
   let active = 0;
   const server = http.createServer({ requestTimeout: 15_000, headersTimeout: 8000 }, async (req, res) => {
@@ -90,8 +95,9 @@ export async function serveWeb(): Promise<void> {
             : { op: 'model', model: input.model, effort: input.effort });
           return json(result.ok ? 200 : 400, result);
         }
+        case '/api/handoff':
         case '/api/stop':
-          pauseWeb();
+          if (route === '/api/stop') pauseWeb();
           json(200, { ok: true });
           shutdown();
           return;
@@ -102,11 +108,11 @@ export async function serveWeb(): Promise<void> {
     } finally { active--; }
   });
   const shutdown = () => {
-    if (readJson<WebHost>(webFile())?.key === host.key) fs.rmSync(webFile(), { force: true });
+    if (readJson<WebHost>(webFile())?.pid === host.pid) fs.rmSync(webFile(), { force: true });
     server.close();
     server.closeIdleConnections();
   };
-  server.listen(0, '127.0.0.1', () => {
+  server.listen(host.port, '127.0.0.1', () => {
     const address = server.address();
     if (!address || typeof address === 'string' || webPaused()) return shutdown();
     host.port = address.port;
@@ -115,7 +121,7 @@ export async function serveWeb(): Promise<void> {
     setInterval(() => {
       // Browser inactivity only counts while there is no Telepathy process to keep the service up.
       const current = readJson<WebHost>(webFile());
-      if (current && current.key !== host.key) return shutdown();
+      if (current && (current.pid !== host.pid || current.key !== host.key)) return shutdown();
       if (active || hasWebOwners()) used = Date.now();
       else if (Date.now() - used >= idle) shutdown();
     }, Math.min(idle, 30_000)).unref();

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { withoutSessionMarkers } from '../core/agents.ts';
 import { ensureDir, readJson, stateDir, writeJsonAtomic } from '../core/paths.ts';
 import { mcpChildEnv } from '../mcp-env.ts';
+import { VERSION } from '../core/version.ts';
+import { isNewer } from '../core/installs.ts';
 import { isSameProcess } from '../core/proc.ts';
 import { sandboxSpawnBlock } from '../core/sandbox-launch.ts';
 
@@ -15,6 +17,7 @@ export interface WebHost {
   key: string;
   /** Absent on the initial 0.16.0 service, which only knew about browser activity. */
   tracksOwners?: boolean;
+  version?: string;
 }
 
 export const webDir = () => path.join(stateDir(), 'web');
@@ -51,6 +54,33 @@ export async function stopWeb(): Promise<string> {
   return 'Stopped the web UI. The agents keep running. Use telepathy web to resume automatic startup.';
 }
 
+function needsRefresh(host: WebHost, automatic: boolean): boolean {
+  // A background watchdog must never interrupt an existing dashboard. On an explicit open
+  // a newer CLI can take over the same URL once it has loaded its assets.
+  return !automatic && !!host.tracksOwners && VERSION !== '0.0.0-dev' &&
+    (!host.version || isNewer(VERSION, host.version));
+}
+
+/** Called only by the replacement under the launch lock. The private key never crosses argv or env. */
+export async function takeOverWeb(): Promise<WebHost | undefined> {
+  const pid = process.env.TELEPATHY_WEB_UPGRADE_PID;
+  delete process.env.TELEPATHY_WEB_UPGRADE_PID;
+  if (!pid) return;
+  const previous = running();
+  if (!previous || String(previous.pid) !== pid || !needsRefresh(previous, false) || webPaused()) {
+    throw new Error('The previous dashboard changed while opening it.');
+  }
+  // 0.16.1 and 0.16.2 understand only stop, which also writes a pause marker.
+  const route = previous.version ? '/api/handoff' : '/api/stop';
+  const response = await fetch(origin(previous) + route, {
+    method: 'POST', headers: { authorization: `Bearer ${previous.key}`, 'content-type': 'application/json' },
+    body: '{}', redirect: 'error', signal: AbortSignal.timeout(3000),
+  });
+  if (!response.ok || !(await response.json() as { ok?: boolean }).ok) throw new Error('Dashboard handoff failed.');
+  if (!previous.version) fs.rmSync(pauseFile(), { force: true });
+  return previous;
+}
+
 /** A plugin installation has its own server entry, so foreground starts work without a global CLI. */
 function serverArgs(): string[] {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -69,7 +99,7 @@ export async function ensureWeb(automatic = false): Promise<WebHost | undefined>
   do {
     if (automatic && webPaused()) return;
     const current = running();
-    if (current) return current;
+    if (current && !needsRefresh(current, automatic)) return current;
     try {
       fs.mkdirSync(lock, { mode: 0o700 });
     } catch (err) {
@@ -83,13 +113,15 @@ export async function ensureWeb(automatic = false): Promise<WebHost | undefined>
     try {
       if (automatic && webPaused()) return;
       const other = running();
-      if (other) return other;
+      if (other && !needsRefresh(other, automatic)) return other;
       // An in-process OpenCode plugin can be running in a bundled Bun executable. Launching
       // process.execPath there would open another copy of the harness.
       const node = process.versions.bun ? 'node' : process.execPath;
       const home = path.resolve(stateDir());
       const env = mcpChildEnv(withoutSessionMarkers(process.env));
       env.TELEPATHY_HOME = home;
+      delete env.TELEPATHY_WEB_UPGRADE_PID;
+      if (other) env.TELEPATHY_WEB_UPGRADE_PID = String(other.pid);
       for (const name of ['CLAUDE_CONFIG_DIR', 'OPENCODE_DB']) {
         const value = process.env[name];
         if (value) env[name] = value;
@@ -106,7 +138,7 @@ export async function ensureWeb(automatic = false): Promise<WebHost | undefined>
         if (failure) throw failure;
         if (child.exitCode !== null || child.signalCode) throw new Error('The Telepathy web server could not start.');
         const host = running();
-        if (host) return host;
+        if (host && host.pid !== other?.pid) return host;
       } while (Date.now() < deadline);
     } finally { fs.rmSync(lock, { recursive: true, force: true }); }
   } while (Date.now() < deadline);

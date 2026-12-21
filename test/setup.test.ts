@@ -157,7 +157,7 @@ test('update re-approves only Codex hooks the user had approved before', async (
     const result = await cli(['update'], w.env);
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /Codex: 0\.8\.0 → 0\.9\.0/);
-    assert.match(result.stdout, /approved telepathy's 3 updated hooks again\. Codex sessions already running show "Hook failed"/);
+    assert.match(result.stdout, /approved telepathy's 3 updated hooks again\. Existing sessions keep their original plugin files/);
     assert.match(result.stdout, /1 telepathy hooks were never approved/);
     const approved = JSON.parse(fs.readFileSync(w.hookState, 'utf8')) as Record<string, string>;
     assert.equal(Object.keys(approved).length, 3);
@@ -252,7 +252,7 @@ test('doctor reports Codex hooks that need approval', async () => {
   }
 });
 
-test('OpenCode 2 reinstalls from a cleared package folder, and keeps the old copy when that fails', async () => {
+test('OpenCode 2 stages a new package without removing the previous session files', async () => {
   const w = world(['opencode'], { TELEPATHY_LATEST_VERSION: '0.9.0' });
   const npm = path.join(w.sb.env.XDG_CACHE_HOME, 'opencode', 'npm');
   const old = path.join(npm, 'git-telepathy-fake', '1', 'node_modules', 'telepathy');
@@ -268,7 +268,8 @@ test('OpenCode 2 reinstalls from a cleared package folder, and keeps the old cop
     const ok = await cli(['update'], { ...w.env, FAKE_OPENCODE_REINSTALL: '0.9.0' });
     assert.equal(ok.code, 0, ok.stdout);
     assert.match(ok.stdout, /OpenCode: 0\.8\.0 → 0\.9\.0/);
-    assert.equal(fs.existsSync(old), false);
+    assert.equal(fs.existsSync(old), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(old, 'package.json'), 'utf8')).version, '0.8.0');
     const add = w.log().filter((entry) => entry.cmd === 'opencode' && entry.args?.[1] === 'add');
     assert.equal(add.at(-1)?.args?.[2], 'telepathy@git+https://github.com/Winterrks/telepathy.git');
     assert.deepEqual(fs.readdirSync(path.dirname(npm)).filter((name) => name.startsWith('.telepathy-update-')), []);

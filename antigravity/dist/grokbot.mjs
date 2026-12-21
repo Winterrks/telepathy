@@ -329,7 +329,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.2" : "0.0.0-dev";
+var VERSION = true ? "0.16.3" : "0.0.0-dev";
 
 // src/core/codex-daemon.ts
 function clientFrame(text) {
@@ -509,6 +509,14 @@ function outsideIsolatedHome(dir) {
   const roots = isolatedStateRoots();
   if (!roots) return false;
   return !inRoots(dir, roots);
+}
+var versionParts = (v) => v.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
+function isNewer(a, b) {
+  const [x, y] = [versionParts(a), versionParts(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  }
+  return false;
 }
 
 // src/core/sandbox-launch.ts
@@ -3648,6 +3656,9 @@ function running() {
   if (!host || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535 || !/^[a-f0-9]{64}$/.test(host.key) || !isSameProcess(host.pid, host.procStart)) return void 0;
   return host;
 }
+function needsRefresh(host, automatic) {
+  return !automatic && !!host.tracksOwners && VERSION !== "0.0.0-dev" && (!host.version || isNewer(VERSION, host.version));
+}
 function serverArgs() {
   const here = path19.dirname(fileURLToPath(import.meta.url));
   for (const file of [path19.join(here, "web.mjs"), path19.join(here, "main.ts")]) {
@@ -3662,7 +3673,7 @@ async function ensureWeb(automatic = false) {
   do {
     if (automatic && webPaused()) return;
     const current = running();
-    if (current) return current;
+    if (current && !needsRefresh(current, automatic)) return current;
     try {
       fs18.mkdirSync(lock, { mode: 448 });
     } catch (err) {
@@ -3676,11 +3687,13 @@ async function ensureWeb(automatic = false) {
     try {
       if (automatic && webPaused()) return;
       const other = running();
-      if (other) return other;
+      if (other && !needsRefresh(other, automatic)) return other;
       const node = process.versions.bun ? "node" : process.execPath;
       const home = path19.resolve(stateDir());
       const env = mcpChildEnv(withoutSessionMarkers(process.env));
       env.TELEPATHY_HOME = home;
+      delete env.TELEPATHY_WEB_UPGRADE_PID;
+      if (other) env.TELEPATHY_WEB_UPGRADE_PID = String(other.pid);
       for (const name of ["CLAUDE_CONFIG_DIR", "OPENCODE_DB"]) {
         const value = process.env[name];
         if (value) env[name] = value;
@@ -3702,7 +3715,7 @@ async function ensureWeb(automatic = false) {
         if (failure) throw failure;
         if (child.exitCode !== null || child.signalCode) throw new Error("The Telepathy web server could not start.");
         const host = running();
-        if (host) return host;
+        if (host && host.pid !== other?.pid) return host;
       } while (Date.now() < deadline);
     } finally {
       fs18.rmSync(lock, { recursive: true, force: true });

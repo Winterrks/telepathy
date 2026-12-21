@@ -17,6 +17,12 @@ Restart the sessions you already had open, then ask one agent about another:
 
 > Ask the Codex session what it's working on.
 
+## Updating Telepathy
+
+Run `telepathy update` to update the global CLI and all installed Telepathy plugins on this device.
+Use `telepathy update --dry-run` to preview the changes. Auto-update uses the same checks.
+Existing sessions keep the code they already loaded. A new session picks up the new tools.
+
 ## Open an agent in your browser
 
 ```sh
@@ -29,6 +35,7 @@ telepathy set-model codex:review --effort high
 ```
 
 The dashboard starts quietly with Telepathy. `telepathy web` opens it in your browser.
+The conversation groups commands, scripts and tool details in expandable rows. Use **Show raw transcript** for the full text.
 Closing your tabs leaves the server running while Telepathy is active. Each hosted ACP session can have its own tab.
 With the bridge connected, the dashboard also shows agents you started from this device on allowed remote machines.
 
@@ -58,6 +65,6 @@ before using `--apply`. The automatic 30-day check covers new Telepathy-created 
 More at [github.com/Winterrks/telepathy](https://github.com/Winterrks/telepathy), and how it all behaves in
 [docs/behaviour](https://github.com/Winterrks/telepathy/tree/main/docs/behaviour).
 
-The version matches the plugin (`0.16.2` until the plugin version changes). One number, so a CLI and the plugin it
+The version matches the plugin (`0.16.3` until the plugin version changes). One number, so a CLI and the plugin it
 updates are the same release. The plugin package in the repository root stays `telepathy` and `private`, which is
 what OpenCode installs from git; this package is the one published to npm.

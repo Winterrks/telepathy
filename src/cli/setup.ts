@@ -65,7 +65,7 @@ async function setupPlugin(harness: Harness, args: SetupArgs, latest: string | u
       report.parts.push(`would update ${own.version} → ${latest}: ${describeUpdate(own)}`);
       return;
     }
-    const result = await updateInstall(own);
+    const result = await updateInstall(own, latest);
     const now = installsInScope().find((install) => install.agent === harness.agent)?.version;
     if (result.ok) {
       report.parts.push(`updated ${own.version} → ${now ?? latest}`);

@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6d28d9"></a>
-  <img alt="version 0.16.2" src="https://img.shields.io/badge/version-0.16.2-6d28d9">
+  <img alt="version 0.16.3" src="https://img.shields.io/badge/version-0.16.3-6d28d9">
   <img alt="11 agents" src="https://img.shields.io/badge/agents-11-6d28d9">
   <img alt="local, or your own devices with the bridge" src="https://img.shields.io/badge/network-local%20%2B%20your%20devices-6d28d9">
 </p>
@@ -98,7 +98,7 @@ Claude's own.
 ### Join the conversation
 
 Telepathy starts its local dashboard server automatically. Run `telepathy web` to open it in your browser.
-Open any running ACP session, follow its transcript, send a message,
+Open any running ACP session, follow its transcript, expand tool calls when you want the details, send a message,
 or switch models where the agent supports it. Keep several sessions open in different browser tabs.
 To jump straight to one, run `telepathy web codex:api`. You can also ask your agent to open a new Codex
 session for you to talk to directly.
@@ -134,8 +134,9 @@ starts a run with the message in hand, and the Bot can answer.
 
 ### Set up once, stays current
 
-`telepathy setup` installs telepathy in every agent it finds and approves its hooks. After that, every copy updates
-itself, and your devices move to a new version together.
+`telepathy setup` installs Telepathy in the agents it finds and approves its hooks. Updates run automatically.
+To update the CLI and all installed Telepathy plugins on this device now, run `telepathy update`.
+Use `telepathy update --dry-run` for a preview. Open sessions can keep working on the version they loaded.
 
 ### Private by default
 

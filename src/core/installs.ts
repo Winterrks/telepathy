@@ -156,16 +156,12 @@ function claude(): Install[] {
 /** Codex keeps each version it installed in `<CODEX_HOME>/plugins/cache/<marketplace>/telepathy/<version>`. */
 function codex(): Install[] {
   const cache = path.join(process.env.CODEX_HOME || path.join(home(), '.codex'), 'plugins', 'cache');
-  const found = list(cache).flatMap((marketplace) =>
-    list(path.join(cache, marketplace, 'telepathy')).map((version) => ({
-      agent: 'codex' as const,
-      version,
-      dir: path.join(cache, marketplace, 'telepathy', version),
-      marketplace,
-    })),
-  );
-  const newest = newestOf(found.filter((i) => /^\d+\.\d+\.\d+/.test(i.version)));
-  return newest ? [newest] : [];
+  return list(cache).flatMap((marketplace) => {
+    const parent = path.join(cache, marketplace, 'telepathy');
+    const newest = newestOf(list(parent).filter((v) => /^\d+\.\d+\.\d+/.test(v))
+      .map((version) => ({ agent: 'codex' as const, version, dir: path.join(parent, version), marketplace })));
+    return newest ? [newest] : [];
+  });
 }
 
 function extension(agent: 'qwen'): Install[] {
@@ -428,7 +424,7 @@ function opencodeNpmCache(): string[] {
     .filter((dir) => fs.existsSync(path.join(dir, 'package.json')));
 }
 
-/** Whether an OpenCode install is OpenCode 2's, which updates with `opencode plugin update`. */
+/** Whether this is OpenCode 2's timestamped npm cache. */
 export const isOpencodeNpmInstall = (install: Install) =>
   install.agent === 'opencode' && install.dir.startsWith(path.join(cacheHome(), 'opencode', 'npm') + path.sep);
 
@@ -460,16 +456,43 @@ function packageCache(agent: 'opencode' | 'kilo'): Install[] {
   return newest ? [newest] : [];
 }
 
-/**
- * Every agent's installed copy of telepathy that can be found on this machine, from local files only. Grok and
- * Cursor load Claude Code's copy, so they have none of their own here. Kimi Code's is in its `installed.json`.
- */
+function grok(): Install[] {
+  const root = path.join(process.env.GROK_HOME || path.join(home(), '.grok'), 'installed-plugins');
+  const registry = readJson<{ repos?: Record<string, { path?: string; plugins?: Record<string, unknown> }> }>(path.join(root, 'registry.json'));
+  return Object.values(registry?.repos ?? {}).flatMap((repo) => {
+    if (!repo.plugins?.telepathy || !repo.path || path.dirname(repo.path) !== root) return [];
+    for (const dir of [repo.path, path.join(repo.path, 'plugin')]) {
+      const manifest = readJson<{ name?: string; version?: string }>(path.join(dir, '.grok-plugin/plugin.json'));
+      if (manifest?.name === 'telepathy' && manifest.version) return [{ agent: 'grok' as const, dir, version: manifest.version }];
+    }
+    return [];
+  });
+}
+
+/** Marketplace indexes are not plugin installs. Only count Cursor's installed cache. */
+function cursor(): Install[] {
+  const cache = path.join(home(), '.cursor', 'plugins', 'cache');
+  return list(cache).flatMap((marketplace) => {
+    const parent = path.join(cache, marketplace, 'telepathy');
+    const newest = newestOf(list(parent).flatMap((hash) => {
+      const dir = path.join(parent, hash);
+      const manifest = readJson<{ name?: string; version?: string }>(path.join(dir, '.cursor-plugin/plugin.json'));
+      return manifest?.name === 'telepathy' && manifest.version
+        ? [{ agent: 'cursor' as const, dir, marketplace, version: manifest.version }] : [];
+    }));
+    return newest ? [newest] : [];
+  });
+}
+
+/** Shared Claude imports need just one update. Count separate Grok and Cursor installs as well. */
 export function findInstalls(): Install[] {
   return [
     ...claude(),
     ...codex(),
     ...extension('qwen'),
     ...copilot(),
+    ...grok(),
+    ...cursor(),
     ...devin(),
     ...antigravity(),
     ...packageCache('opencode'),

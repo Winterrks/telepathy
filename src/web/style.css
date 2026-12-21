@@ -158,11 +158,12 @@ pre { font: 13px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywher
 .replyCopy svg { width: 17px; height: 17px }
 .tools { margin: 10px 0; color: var(--muted); font-size: 13px }
 .tools summary { cursor: pointer; display: flex; list-style: none }
+.tools summary:hover { color: var(--text) }
 .tools summary::-webkit-details-marker { display:none }
 .toolsummary { gap: 8px; font-weight: 520; min-width: 0 }
 .toolsummary svg { width: 15px; height: 15px }
 .tools[open] .chevron { transform: rotate(90deg) }
-.tools pre { border-left: 2px solid var(--line); padding-left: 14px; margin: 10px 0 12px 7px; font-size: 12px }
+.tools pre { max-height: min(52vh, 480px); overflow: auto; overscroll-behavior: contain; border-left: 2px solid var(--line); padding-left: 14px; margin: 10px 0 12px 7px; font-size: 12px }
 .event { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; margin: 12px 0 }
 #waiting { gap: 4px; padding-top: 12px; font-size: 12px; color: var(--muted) }
 #waiting i { height: 5px; width: 5px; background: var(--text); border-radius: 50%; animation: blink 1.5s ease-in-out infinite }

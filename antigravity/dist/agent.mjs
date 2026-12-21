@@ -184,16 +184,11 @@ function claude() {
 }
 function codex() {
   const cache3 = path2.join(process.env.CODEX_HOME || path2.join(home(), ".codex"), "plugins", "cache");
-  const found = list(cache3).flatMap(
-    (marketplace) => list(path2.join(cache3, marketplace, "telepathy")).map((version) => ({
-      agent: "codex",
-      version,
-      dir: path2.join(cache3, marketplace, "telepathy", version),
-      marketplace
-    }))
-  );
-  const newest = newestOf(found.filter((i) => /^\d+\.\d+\.\d+/.test(i.version)));
-  return newest ? [newest] : [];
+  return list(cache3).flatMap((marketplace) => {
+    const parent = path2.join(cache3, marketplace, "telepathy");
+    const newest = newestOf(list(parent).filter((v) => /^\d+\.\d+\.\d+/.test(v)).map((version) => ({ agent: "codex", version, dir: path2.join(parent, version), marketplace })));
+    return newest ? [newest] : [];
+  });
 }
 function extension(agent) {
   const dir = path2.join(home(), `.${agent}`, "extensions", "telepathy");
@@ -409,12 +404,38 @@ function packageCache(agent) {
   const newest = newestOf(found);
   return newest ? [newest] : [];
 }
+function grok() {
+  const root = path2.join(process.env.GROK_HOME || path2.join(home(), ".grok"), "installed-plugins");
+  const registry = readJson(path2.join(root, "registry.json"));
+  return Object.values(registry?.repos ?? {}).flatMap((repo) => {
+    if (!repo.plugins?.telepathy || !repo.path || path2.dirname(repo.path) !== root) return [];
+    for (const dir of [repo.path, path2.join(repo.path, "plugin")]) {
+      const manifest = readJson(path2.join(dir, ".grok-plugin/plugin.json"));
+      if (manifest?.name === "telepathy" && manifest.version) return [{ agent: "grok", dir, version: manifest.version }];
+    }
+    return [];
+  });
+}
+function cursor() {
+  const cache3 = path2.join(home(), ".cursor", "plugins", "cache");
+  return list(cache3).flatMap((marketplace) => {
+    const parent = path2.join(cache3, marketplace, "telepathy");
+    const newest = newestOf(list(parent).flatMap((hash) => {
+      const dir = path2.join(parent, hash);
+      const manifest = readJson(path2.join(dir, ".cursor-plugin/plugin.json"));
+      return manifest?.name === "telepathy" && manifest.version ? [{ agent: "cursor", dir, marketplace, version: manifest.version }] : [];
+    }));
+    return newest ? [newest] : [];
+  });
+}
 function findInstalls() {
   return [
     ...claude(),
     ...codex(),
     ...extension("qwen"),
     ...copilot(),
+    ...grok(),
+    ...cursor(),
     ...devin(),
     ...antigravity(),
     ...packageCache("opencode"),
@@ -536,7 +557,7 @@ function withoutSessionMarkers(env) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.16.2" : "0.0.0-dev";
+var VERSION = true ? "0.16.3" : "0.0.0-dev";
 
 // src/core/codex-launch.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -3314,13 +3335,13 @@ async function codexSection(rpc) {
     }
   }
   try {
-    let cursor = null;
+    let cursor2 = null;
     do {
-      const result = await rpc.request("threadSection/list", { cursor, limit: 100 });
+      const result = await rpc.request("threadSection/list", { cursor: cursor2, limit: 100 });
       const existing = result.data.find((section) => section.name === "Telepathy");
       if (existing) return existing.id;
-      cursor = result.nextCursor ?? null;
-    } while (cursor);
+      cursor2 = result.nextCursor ?? null;
+    } while (cursor2);
     const created = await rpc.request("threadSection/create", { name: "Telepathy" });
     return created.section.id;
   } finally {
@@ -6117,6 +6138,9 @@ function running() {
   if (!host || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535 || !/^[a-f0-9]{64}$/.test(host.key) || !isSameProcess(host.pid, host.procStart)) return void 0;
   return host;
 }
+function needsRefresh(host, automatic) {
+  return !automatic && !!host.tracksOwners && VERSION !== "0.0.0-dev" && (!host.version || isNewer(VERSION, host.version));
+}
 function serverArgs() {
   const here = path28.dirname(fileURLToPath2(import.meta.url));
   for (const file of [path28.join(here, "web.mjs"), path28.join(here, "main.ts")]) {
@@ -6131,7 +6155,7 @@ async function ensureWeb(automatic = false) {
   do {
     if (automatic && webPaused()) return;
     const current = running();
-    if (current) return current;
+    if (current && !needsRefresh(current, automatic)) return current;
     try {
       fs25.mkdirSync(lock, { mode: 448 });
     } catch (err) {
@@ -6145,11 +6169,13 @@ async function ensureWeb(automatic = false) {
     try {
       if (automatic && webPaused()) return;
       const other = running();
-      if (other) return other;
+      if (other && !needsRefresh(other, automatic)) return other;
       const node = process.versions.bun ? "node" : process.execPath;
       const home2 = path28.resolve(stateDir());
       const env = mcpChildEnv(withoutSessionMarkers(process.env));
       env.TELEPATHY_HOME = home2;
+      delete env.TELEPATHY_WEB_UPGRADE_PID;
+      if (other) env.TELEPATHY_WEB_UPGRADE_PID = String(other.pid);
       for (const name of ["CLAUDE_CONFIG_DIR", "OPENCODE_DB"]) {
         const value = process.env[name];
         if (value) env[name] = value;
@@ -6171,7 +6197,7 @@ async function ensureWeb(automatic = false) {
         if (failure) throw failure;
         if (child.exitCode !== null || child.signalCode) throw new Error("The Telepathy web server could not start.");
         const host = running();
-        if (host) return host;
+        if (host && host.pid !== other?.pid) return host;
       } while (Date.now() < deadline);
     } finally {
       fs25.rmSync(lock, { recursive: true, force: true });

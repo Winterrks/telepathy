@@ -2,11 +2,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isNewer, installsInScope } from './core/installs.ts';
 import { configuredEnv, ensureDir, readJson, stateDir, writeJsonAtomic } from './core/paths.ts';
-import { isAlive } from './core/proc.ts';
-import { updateGlobalCli } from './cli-self-update.ts';
-import { retrustChangedCodexHooks, updateAll } from './update-all.ts';
+import { lockUpdates } from './core/update-guard.ts';
+import { updateWhileLocked } from './update-all.ts';
 import { reviveBridge } from './bridge/revive.ts';
 import { latestGithubVersion, rememberGithubVersion } from './version-check.ts';
 
@@ -32,16 +30,10 @@ export function setAutoUpdate(on: boolean): void {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const stampFile = () => path.join(stateDir(), 'auto-update.json');
-const lockFile = () => path.join(stateDir(), 'auto-update.lock');
 const logFile = () => path.join(stateDir(), 'auto-update.log');
 
 interface Stamp {
   checkedAt: string;
-}
-
-interface Lock {
-  pid: number;
-  at: string;
 }
 
 export function autoUpdateCheckedAt(): string | undefined {
@@ -96,33 +88,6 @@ export function scheduleAutoUpdate(reason: string, options: { force?: boolean } 
   }
 }
 
-function acquireLock(): boolean {
-  ensureDir(stateDir());
-  try {
-    const fd = fs.openSync(lockFile(), 'wx', 0o600);
-    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() } satisfies Lock));
-    fs.closeSync(fd);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
-    const info = readJson<Lock>(lockFile());
-    const age = Date.now() - Date.parse(info?.at ?? '');
-    const alive = typeof info?.pid === 'number' && isAlive(info.pid);
-    if (alive && Number.isFinite(age) && age < 60 * 60 * 1000) return false;
-    try {
-      fs.rmSync(lockFile(), { force: true });
-    } catch {
-      return false;
-    }
-    return acquireLock();
-  }
-}
-
-function releaseLock(): void {
-  const info = readJson<Lock>(lockFile());
-  if (info?.pid === process.pid) fs.rmSync(lockFile(), { force: true });
-}
-
 /**
  * One check: stamp first (a failure still counts toward the 24h), then update the plugins when GitHub is newer
  * and the CLI when npm is. Quiet. The caller is already a detached process. `TELEPATHY_AUTO_UPDATE_FORCE=1`
@@ -137,7 +102,8 @@ export async function runAutoUpdate(): Promise<void> {
     logAutoUpdate('skipped: auto-update disabled');
     return;
   }
-  if (!acquireLock()) {
+  const release = lockUpdates();
+  if (!release) {
     logAutoUpdate('skipped: another check holds the lock');
     return;
   }
@@ -156,30 +122,11 @@ export async function runAutoUpdate(): Promise<void> {
       // The CLI comes from npm, not GitHub, so it is still checked below.
       logAutoUpdate(`version check failed: ${(err as Error).message}`);
     }
-    if (latest) {
-      const newest = latest;
-      const installs = installsInScope();
-      const stale = installs.filter((install) => isNewer(newest, install.version));
-      if (!stale.length) logAutoUpdate(`current ${newest}; ${installs.length} install(s)`);
-      else {
-        logAutoUpdate(`updating ${stale.map((install) => `${install.agent} ${install.version}`).join(', ')} toward ${newest}`);
-        const lines: string[] = [];
-        const code = await updateAll({ log: (line) => lines.push(line), cli: false });
-        if (lines.length) logAutoUpdate(lines.join('\n'));
-        if (code !== 0) logAutoUpdate(`update exited ${code}`);
-      }
-      // Codex's own marketplace upgrade changes the plugin too. updateAll already did this when it updated Codex.
-      if (installs.some((install) => install.agent === 'codex') && !stale.some((install) => install.agent === 'codex')) {
-        const lines: string[] = [];
-        await retrustChangedCodexHooks((line) => lines.push(line));
-        if (lines.length) logAutoUpdate(lines.join('\n'));
-      }
-    }
-    const cli = await updateGlobalCli();
-    if (cli) logAutoUpdate(cli.line);
+    const code = await updateWhileLocked({ log: logAutoUpdate }, latest, true);
+    if (code !== 0) logAutoUpdate(`update exited ${code}`);
   } catch (err) {
     logAutoUpdate(`failed: ${(err as Error).message}`);
   } finally {
-    releaseLock();
+    release();
   }
 }

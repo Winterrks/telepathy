@@ -1,6 +1,6 @@
 // Bundles each entry point (with the MCP SDK and zod inlined) into plugin/dist, so the plugin runs
 // with plain `node` and no install step, and stamps the package version into both plugin manifests.
-import { build, transform } from 'esbuild';
+import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,13 +9,13 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const pluginDir = path.join(root, 'plugin');
 const webFile = (name) => fs.readFileSync(path.join(root, 'src', 'web', name), 'utf8');
-const webApp = await transform(webFile('client.ts'), { loader: 'ts', target: 'es2022' });
+const webApp = await build({ entryPoints: [path.join(root, 'src/web/client.ts')], bundle: true, write: false, target: 'es2022' });
 const define = {
   __TELEPATHY_VERSION__: JSON.stringify(pkg.version),
   __TELEPATHY_WEB__: JSON.stringify({
     '/': ['text/html', webFile('index.html')],
     '/style.css': ['text/css', webFile('style.css')],
-    '/client.js': ['text/javascript', webApp.code],
+    '/client.js': ['text/javascript', webApp.outputFiles[0].text],
     '/logo.svg': ['image/svg+xml', webFile('logo.svg')],
   }),
 };

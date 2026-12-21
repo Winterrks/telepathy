@@ -9,7 +9,9 @@ import { trustTelepathyCodexHooks } from './core/codex-hooks.ts';
 import { gatekeeperHold, heldNote } from './core/gatekeeper.ts';
 import { installsInScope, isNewer, type Install, isOpencodeNpmInstall, outsideIsolatedHome } from './core/installs.ts';
 import { installKimiPlugin } from './core/kimi-plugin.ts';
-import { configuredEnv } from './core/paths.ts';
+import { configuredEnv, readJson } from './core/paths.ts';
+import { lockUpdates, sessionCheck } from './core/update-guard.ts';
+import { errorText, installedCopy, type InstallResult, protectPlugin, swapFolder, verifyReplacement } from './core/plugin-files.ts';
 import { inTestSandbox, sandboxSpawnBlock } from './core/sandbox-launch.ts';
 import { cachedGithubVersion, latestGithubVersion } from './version-check.ts';
 
@@ -51,6 +53,10 @@ function stepsFor(install: Install): Plan {
       return [{ cmd: 'qwen', args: ['extensions', 'update', 'telepathy'] }];
     case 'copilot':
       return [{ cmd: 'copilot', args: ['plugin', 'update', `telepathy@${marketplace}`] }];
+    case 'grok':
+      return [{ cmd: 'grok', args: ['plugin', 'update', 'telepathy'] }];
+    case 'cursor':
+      return [{ cmd: 'cursor-agent', args: ['plugin', 'marketplace', 'update', marketplace] }];
     case 'devin':
       return [{ cmd: 'devin', args: ['plugins', 'update', 'telepathy'] }];
     case 'antigravity':
@@ -69,7 +75,7 @@ function stepsFor(install: Install): Plan {
  * Runs one step, answering "y" to any confirmation prompt (Qwen asks on every update). `held` is set when macOS
  * would hold the program for an approval on the Mac's screen, so it was not started.
  */
-export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir()): Promise<{ ok: boolean; output: string; held?: boolean }> {
+export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<InstallResult> {
   const blocked = sandboxSpawnBlock(cmd);
   if (blocked) return { ok: false, output: blocked };
   if (cmd === 'codex' && inTestSandbox()) {
@@ -83,7 +89,7 @@ export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir())
   if (held) return { ok: false, output: heldNote(cmd, held), held: true };
   return new Promise((resolve) => {
     let output = '';
-    const child = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), STEP_TIMEOUT_MS);
     child.stdout.on('data', (d) => (output += d));
     child.stderr.on('data', (d) => (output += d));
@@ -102,63 +108,75 @@ export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir())
   });
 }
 
-/** OpenCode and Kilo Code reinstall the package when it's gone from their cache and they load their config. */
-async function refreshPackageCache(install: Install): Promise<{ ok: boolean; output: string }> {
-  const packages = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), install.agent, 'packages');
-  const relative = path.relative(packages, install.dir).split(path.sep);
-  // OpenCode: packages/telepathy@…/…; Kilo Code: packages/git/<repo folder>.
-  const entry = path.join(packages, ...(install.agent === 'kilo' ? relative.slice(0, 2) : relative.slice(0, 1)));
-  // Outside the package folder, so the old copy can't be mistaken for the reinstalled one.
-  const aside = path.join(path.dirname(packages), `.telepathy-update-${Date.now()}`);
-  fs.renameSync(entry, aside);
-  const result = await runHarnessCommand({ cmd: install.agent, args: ['debug', 'config'] });
-  const reinstalled = installsInScope().find((i) => i.agent === install.agent);
-  if (reinstalled) {
-    fs.rmSync(aside, { recursive: true, force: true });
-    return { ok: true, output: result.output };
+/** Fetch into a private cache first. Never remove the only working copy to force a reinstall. */
+async function refreshPackageCache(install: Install, target?: string): Promise<InstallResult> {
+  const cache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  const npm = isOpencodeNpmInstall(install);
+  const base = path.join(cache, install.agent);
+  const relative = path.relative(base, install.dir).split(path.sep);
+  if (outsideIsolatedHome(base) || relative.includes('..') || !['npm', 'packages'].includes(relative[0])) {
+    throw new Error('plugin cache outside the active profile');
   }
-  fs.rmSync(entry, { recursive: true, force: true });
-  fs.renameSync(aside, entry); // put the old copy back rather than leave the agent without one
-  return { ok: false, output: `it didn't reinstall telepathy, so the old copy was kept. ${result.output}` };
+  const verify = verifyReplacement(install, target);
+  const stage = fs.mkdtempSync(path.join(base, '.telepathy-update-'));
+  const env = { ...process.env, TELEPATHY_DISABLED: '1', TELEPATHY_AUTO_UPDATE: '0', XDG_CACHE_HOME: stage };
+  try {
+    if (npm) {
+      // plugin add writes a global config. Only the package directory comes back to the real profile.
+      Object.assign(env, {
+        HOME: stage, XDG_CONFIG_HOME: path.join(stage, 'config'), XDG_DATA_HOME: path.join(stage, 'data'),
+        XDG_STATE_HOME: path.join(stage, 'state'), OPENCODE_DISABLE_AUTOUPDATE: 'true', NPM_CONFIG_IGNORE_SCRIPTS: 'true',
+      });
+      for (const key of ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR', 'OPENCODE_DB']) delete (env as NodeJS.ProcessEnv)[key];
+    }
+    const result = await runHarnessCommand(npm ? { cmd: 'opencode', args: ['plugin', 'add', OPENCODE_SPEC] }
+      : { cmd: install.agent, args: ['debug', 'config'] }, npm ? stage : os.homedir(), env);
+    if (!result.ok && result.held) return result;
+    const staged = path.join(stage, install.agent);
+    const parent = path.join(staged, relative[0], relative[1]);
+    const timestamp = npm && fs.existsSync(parent) ? fs.readdirSync(parent).filter((n) => /^\d+$/.test(n)).sort().at(-1) : undefined;
+    if (npm && timestamp) relative[2] = timestamp;
+    const next = path.join(staged, ...relative);
+    const pkg = readJson<{ name?: string; version?: string }>(path.join(next, 'package.json'));
+    if (!result.ok || !pkg?.version || pkg.name !== 'telepathy' || (npm && !timestamp)) {
+      return { ok: false, output: "it didn't reinstall telepathy, so the old copy was kept." };
+    }
+    verify({ ...install, version: pkg.version, dir: next });
+    if (npm) {
+      const currentDir = path.dirname(path.dirname(install.dir));
+      const newDir = path.join(path.dirname(currentDir), timestamp!);
+      if (fs.existsSync(newDir) || Number(timestamp) <= Number(path.basename(currentDir))) throw new Error('invalid OpenCode install time');
+      fs.renameSync(path.join(parent, timestamp!), newDir);
+    } else {
+      swapFolder(next, install.dir, () => {
+        verify(installedCopy(install));
+        // Kilo associates a sidecar containing the git revision with the unpacked package.
+        if (install.agent === 'kilo' && fs.existsSync(next + '.json')) fs.renameSync(next + '.json', install.dir + '.json');
+      });
+    }
+    return { ok: true, output: 'installed ' + pkg.version };
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
 }
 
-/**
- * OpenCode 2 keeps a git plugin in `npm/<target folder>/<install time>/`. With that folder gone, `opencode plugin add`
- * fetches main again even though the config already lists the spec.
- */
-async function refreshOpencodeNpm(install: Install): Promise<{ ok: boolean; output: string }> {
-  const opencodeCache = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'opencode');
-  const npm = path.join(opencodeCache, 'npm');
-  const entry = path.join(npm, path.relative(npm, install.dir).split(path.sep)[0] ?? '');
-  const aside = path.join(opencodeCache, `.telepathy-update-${Date.now()}`);
-  fs.renameSync(entry, aside);
-  const result = await runHarnessCommand({ cmd: 'opencode', args: ['plugin', 'add', OPENCODE_SPEC] });
-  const reinstalled = installsInScope().find((i) => i.agent === 'opencode' && isOpencodeNpmInstall(i));
-  if (reinstalled) {
-    fs.rmSync(aside, { recursive: true, force: true });
-    return { ok: true, output: result.output };
-  }
-  fs.rmSync(entry, { recursive: true, force: true });
-  fs.renameSync(aside, entry);
-  return { ok: false, output: `it didn't reinstall telepathy, so the old copy was kept. ${result.output}` };
-}
-
-/** Updates one agent's copy with that agent's own mechanism. */
-export async function updateInstall(install: Install): Promise<{ ok: boolean; output: string; held?: boolean }> {
-  const steps = stepsFor(install);
-  if (steps === 'cache') return refreshPackageCache(install);
-  if (steps === 'opencode-npm') return refreshOpencodeNpm(install);
-  if (steps === 'kimi') return installKimiPlugin();
-  let result: { ok: boolean; output: string; held?: boolean } = { ok: true, output: '' };
-  for (const step of steps) if ((result = await runHarnessCommand(step)).ok === false) break;
-  return result;
+/** Update only the detected Telepathy plugin, using the harness's normal installer. */
+export async function updateInstall(install: Install, target?: string): Promise<InstallResult> {
+  try {
+    const steps = stepsFor(install);
+    if (steps === 'cache' || steps === 'opencode-npm') return await refreshPackageCache(install, target);
+    if (steps === 'kimi') return await installKimiPlugin({ target });
+    return await protectPlugin(install, target, async () => {
+      let result: InstallResult = { ok: true, output: '' };
+      for (const step of steps) if (!(result = await runHarnessCommand(step)).ok) break;
+      return result;
+    });
+  } catch (e) { return { ok: false, output: errorText(e) }; }
 }
 
 /** How `updateInstall` would update this copy, for `--dry-run`. */
 export function describeUpdate(install: Install): string {
   const steps = stepsFor(install);
-  if (steps === 'cache') return `clear its package cache and run \`${install.agent} debug config\` to reinstall`;
-  if (steps === 'opencode-npm') return `move its package folder aside and run \`opencode plugin add ${OPENCODE_SPEC}\` to reinstall`;
+  if (steps === 'cache') return `stage a fresh package cache and run \`${install.agent} debug config\` to reinstall`;
+  if (steps === 'opencode-npm') return `stage a new version alongside existing copies with \`opencode plugin add ${OPENCODE_SPEC}\` to reinstall`;
   if (steps === 'kimi') return 'download the latest release into ~/.kimi-code/plugins/managed/telepathy, as `/plugins install` does';
   return steps.map((s) => `\`${[s.cmd, ...s.args].join(' ')}\``).join(', then ');
 }
@@ -190,8 +208,7 @@ export async function retrustChangedCodexHooks(say: (line: string) => void): Pro
     say(
       result.via === 'daemon'
         ? `Codex: approved telepathy's ${result.trusted.length} updated hooks again; open Codex sessions picked that up.`
-        : `Codex: approved telepathy's ${result.trusted.length} updated hooks again. Codex sessions already running show ` +
-            '"Hook failed" after tool calls until they restart, because the update replaced the folder their hooks run from.',
+        : `Codex: approved telepathy's ${result.trusted.length} updated hooks again. Existing sessions keep their original plugin files.`,
     );
   }
   const untrusted = result.left.filter((hook) => hook.trustStatus === 'untrusted').length;
@@ -217,8 +234,6 @@ export interface UpdateAllOptions {
    * Unset, the script prints exactly as `node update-all.mjs` always has.
    */
   log?: (line: string) => void;
-  /** Also update a global npm install of the CLI. Default true. Auto-update does that step itself. */
-  cli?: boolean;
 }
 
 /** GitHub's version when we can see it. A forced `TELEPATHY_LATEST_VERSION` is not cached. */
@@ -235,21 +250,61 @@ const alreadyCurrent = (install: Install, latest: string | undefined) => !!lates
 
 /** Updates every install. Returns 0 when every harness updated, 1 when any failed or none were found. */
 export async function updateAll(options: UpdateAllOptions = {}): Promise<number> {
+  if (options.dryRun) return updateWhileLocked(options, await latestKnown());
+  const release = lockUpdates();
+  if (!release) {
+    (options.log ?? console.error)('A Telepathy update is already running.');
+    return 1;
+  }
+  try { return await updateWhileLocked(options, await latestKnown()); }
+  finally { release(); }
+}
+
+/** Both entry points take the same lock and verify the same installations, including the CLI. */
+export async function updateWhileLocked(options: UpdateAllOptions, latest?: string, automatic = false): Promise<number> {
   const dryRun = options.dryRun === true;
-  const log = options.log;
-  const say = (line: string) => (log ? log(line) : console.log(line));
-  const before = installsInScope();
-  const cliStep = async (): Promise<boolean> => {
-    if (options.cli === false) return true;
+  const say = options.log ?? ((line: string) => console.log(line));
+  const check = dryRun ? undefined : sessionCheck();
+  let failed = false;
+  try {
+    failed = !(await updatePlugins(options, latest, automatic));
+  } catch (e) {
+    say('Plugin update failed: ' + errorText(e));
+    failed = true;
+  }
+  try {
     const cli = await updateGlobalCli({ dryRun });
-    if (cli) say(cli.line);
-    return cli?.ok ?? true;
-  };
+    if (cli) {
+      say(cli.line);
+      if (!cli.ok) failed = true;
+    } else if (!automatic) say('No global npm installation of telepathy-cli found in this profile.');
+  } catch (e) {
+    say('CLI update failed: ' + errorText(e));
+    failed = true;
+  }
+  if (check) {
+    const { problems, count } = check();
+    if (problems.length) {
+      for (const problem of problems) say('Check session continuity: ' + problem);
+      failed = true;
+    } else if (count) say(`Verified ${count} running session${count === 1 ? '' : 's'} with unchanged IDs.`);
+  }
+  return failed ? 1 : 0;
+}
+
+async function updatePlugins(options: UpdateAllOptions, latest: string | undefined, automatic: boolean): Promise<boolean> {
+  const { dryRun, log } = options;
+  const say = log ?? ((line: string) => console.log(line));
+  const before = installsInScope();
+  if (automatic && !latest) return false;
+  if (automatic && before.every((install) => alreadyCurrent(install, latest))) {
+    say(`current ${latest}; ${before.length} install(s)`);
+    return !before.some((i) => i.agent === 'codex') || retrustChangedCodexHooks(say);
+  }
   if (!before.length) {
     say('No agent on this machine has telepathy installed.');
-    return (await cliStep()) ? 0 : 1;
+    return true;
   }
-  const latest = await latestKnown();
   say(`telepathy is installed in: ${before.map((i) => `${agentLabel(i.agent)} ${i.version}`).join(', ')}.`);
   if (dryRun) {
     for (const install of before) {
@@ -259,7 +314,7 @@ export async function updateAll(options: UpdateAllOptions = {}): Promise<number>
       }
       say(`- ${agentLabel(install.agent)}: ${describeUpdate(install)}`);
     }
-    return (await cliStep()) ? 0 : 1;
+    return true;
   }
 
   const failures: string[] = [];
@@ -271,7 +326,7 @@ export async function updateAll(options: UpdateAllOptions = {}): Promise<number>
     }
     if (log) log(`Updating ${agentLabel(install.agent)}…`);
     else process.stdout.write(`Updating ${agentLabel(install.agent)}… `);
-    const result = await updateInstall(install);
+    const result = await updateInstall(install, latest);
     if (result.ok) say('done');
     else {
       say(`failed: ${lastLine(result.output)}`);
@@ -283,7 +338,7 @@ export async function updateAll(options: UpdateAllOptions = {}): Promise<number>
   let changed = false;
   say('\nInstalled versions:');
   for (const install of before) {
-    const now = after.find((i) => i.agent === install.agent)?.version ?? 'not found';
+    const now = installedCopy(install, after)?.version ?? 'not found';
     if (install.version !== now) changed = true;
     say(`- ${agentLabel(install.agent)}: ${install.version === now ? now : `${install.version} → ${now}`}`);
   }
@@ -294,19 +349,23 @@ export async function updateAll(options: UpdateAllOptions = {}): Promise<number>
   }
   // Codex may have updated its own copy first (it refreshes marketplace plugins), which leaves the hooks changed
   // with nothing here to update: approve them whenever Codex has telepathy, not only when this run changed it.
-  if (after.some((i) => i.agent === 'codex')) await retrustChangedCodexHooks(say);
+  if (after.some((i) => i.agent === 'codex') && !held.includes(agentLabel('codex')) &&
+      !failures.includes(agentLabel('codex')) && !(await retrustChangedCodexHooks(say))) failures.push('Codex hook check');
   // An ACP adapter from a package that is no longer updated (Zed's) moves to its successor.
   for (const harness of harnesses()) {
     const replaced = await replaceRetiredAdapter(harness);
-    if (replaced) say(`${agentLabel(harness.agent)}: ${replaced.text}.`);
+    if (replaced) {
+      say(`${agentLabel(harness.agent)}: ${replaced.text}.`);
+      if (!replaced.ok) failures.push(agentLabel(harness.agent) + ' adapter');
+    }
   }
-  const cliOk = await cliStep();
+
   if (failures.length || held.length) {
     if (failures.length) say(`\nNot updated: ${failures.join(', ')}. Run their own update command to see why.`);
     if (held.length) say(`\nNot updated: ${held.join(', ')}, until macOS approves ${held.length === 1 ? 'its program' : 'their programs'} on this Mac (see above).`);
-    return 1;
+    return false;
   }
-  return cliOk ? 0 : 1;
+  return true;
 }
 
 /** True when this file is the process entry (`node update-all.mjs`), not a bundled import. */
