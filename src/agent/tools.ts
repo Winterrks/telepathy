@@ -260,6 +260,9 @@ export async function awaitHost(dir: string, child: ChildProcess, spawnError: ()
     const state = readState(dir);
     if (state?.status === 'failed') return { error: state.error ?? 'failed to start' };
     if (state?.status === 'ready' && state.address && state.peerId) return { state };
+    // It was ready and has stopped since the last look (its harness crashed on the first prompt). That is reported to
+    // the parent like any later crash. The pid tells this host's state from the last run's, when it is resumed.
+    if (state?.status === 'stopped' && state.pid === child.pid && state.address && state.peerId) return { state };
     const failure = spawnError();
     if (failure) return { error: `could not run the agent host (${failure})` };
     if (child.exitCode !== null && !hostAlive(readState(dir))) break;

@@ -255,7 +255,9 @@ function isAlive(pid) {
     return err.code === "EPERM";
   }
 }
+var ownStart;
 function procStart(pid) {
+  if (pid === process.pid) return ownStart ??= processTable().get(pid)?.start;
   return processTable().get(pid)?.start;
 }
 function isSameProcess(pid, recordedStart) {
@@ -263,6 +265,13 @@ function isSameProcess(pid, recordedStart) {
   if (!recordedStart) return true;
   const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === void 0 || current === recordedStart;
+}
+var IDENTITY_MS = 3e4;
+function isStillSameProcess(pid, recordedStart) {
+  if (!isAlive(pid)) return false;
+  if (!recordedStart) return true;
+  if (!listing && cache && Date.now() - cache.at < IDENTITY_MS && cache.table.get(pid)?.start === recordedStart) return true;
+  return isSameProcess(pid, recordedStart);
 }
 function psField(pid, field) {
   try {
@@ -329,7 +338,7 @@ var peerId = (agent2, key) => `${agent2}-${key}`;
 var ownersFile = (id2) => path4.join(peerDir(id2), "owners.json");
 var linkFile = (agent2, pid) => path4.join(peerDir(peerId(agent2, pid)), "link.json");
 function sessionOwners(id2) {
-  const live = (readJson(ownersFile(id2)) ?? []).filter((owner) => isSameProcess(owner.pid, owner.procStart));
+  const live = (readJson(ownersFile(id2)) ?? []).filter((owner) => isStillSameProcess(owner.pid, owner.procStart));
   if (live.length <= 1) return live;
   return live.filter((owner) => !live.some((other) => other.pid !== owner.pid && descendantPids(owner.pid).includes(other.pid)));
 }
@@ -465,7 +474,7 @@ var SOCKET_LINE_MAX = 1024 * 1024;
 var listenerFile = (id2) => path6.join(peerDir(id2), "socket-listener.json");
 function claudeSocketArmed(id2) {
   const record = readJson(listenerFile(id2));
-  return !!record && isSameProcess(record.pid, record.procStart);
+  return !!record && isStillSameProcess(record.pid, record.procStart);
 }
 
 // src/core/argv.ts
@@ -750,7 +759,7 @@ function stop(code = 0) {
 }
 function listenerHeldByOther() {
   const existing = readJson(listenerFile2());
-  return !!existing?.pid && existing.pid !== process.pid && isSameProcess(existing.pid, existing.procStart);
+  return !!existing?.pid && existing.pid !== process.pid && isStillSameProcess(existing.pid, existing.procStart);
 }
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
 if (rewake && listenerHeldByOther()) process.exit(0);

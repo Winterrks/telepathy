@@ -3,7 +3,7 @@ import { createRequire as __umCreateRequire } from 'node:module'; const require 
 // src/agent/host.ts
 import crypto11 from "node:crypto";
 import fs27 from "node:fs";
-import path30 from "node:path";
+import path31 from "node:path";
 
 // src/acp/host.ts
 import { spawn as spawn6 } from "node:child_process";
@@ -573,6 +573,7 @@ function psCommand() {
 function clearProcessListCache() {
   cache = void 0;
   argsCache = void 0;
+  ownStart = void 0;
 }
 function processTable(maxAgeMs = 500) {
   if (listing) return listing;
@@ -609,7 +610,9 @@ function isAlive(pid) {
     return err.code === "EPERM";
   }
 }
+var ownStart;
 function procStart(pid) {
+  if (pid === process.pid) return ownStart ??= processTable().get(pid)?.start;
   return processTable().get(pid)?.start;
 }
 function isSameProcess(pid, recordedStart) {
@@ -617,6 +620,13 @@ function isSameProcess(pid, recordedStart) {
   if (!recordedStart) return true;
   const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === void 0 || current === recordedStart;
+}
+var IDENTITY_MS = 3e4;
+function isStillSameProcess(pid, recordedStart) {
+  if (!isAlive(pid)) return false;
+  if (!recordedStart) return true;
+  if (!listing && cache && Date.now() - cache.at < IDENTITY_MS && cache.table.get(pid)?.start === recordedStart) return true;
+  return isSameProcess(pid, recordedStart);
 }
 var commandLine = (pid) => psField(pid, "args");
 var argsCache;
@@ -1026,7 +1036,7 @@ var ownersFile = (id) => path5.join(peerDir(id), "owners.json");
 var linkFile = (agent, pid) => path5.join(peerDir(peerId(agent, pid)), "link.json");
 var rememberedFile = (agent, sessionId) => path5.join(stateDir(), "identities", agent, `${sessionToken(sessionId)}.json`);
 function sessionOwners(id) {
-  const live = (readJson(ownersFile(id)) ?? []).filter((owner) => isSameProcess(owner.pid, owner.procStart));
+  const live = (readJson(ownersFile(id)) ?? []).filter((owner) => isStillSameProcess(owner.pid, owner.procStart));
   if (live.length <= 1) return live;
   return live.filter((owner) => !live.some((other) => other.pid !== owner.pid && descendantPids(owner.pid).includes(other.pid)));
 }
@@ -1284,7 +1294,7 @@ var isSessionKeyed = (peer) => {
 var isThreadKeyed = (peer) => peer.agent === "codex" && isSessionKeyed(peer);
 function hostedSupervisorAlive(peer) {
   const rec = readJson(path5.join(peerDir(peer.id), "hosted.json"));
-  return !!rec && typeof rec.pid === "number" && isSameProcess(rec.pid, rec.procStart);
+  return !!rec && typeof rec.pid === "number" && isStillSameProcess(rec.pid, rec.procStart);
 }
 function codexExecAlive(peer) {
   const session = readSession(peer.id);
@@ -1292,7 +1302,7 @@ function codexExecAlive(peer) {
   const owners = sessionOwners(peer.id);
   const pid = owners[0]?.pid ?? session.pid;
   const started = owners[0]?.procStart ?? session.procStart;
-  if (!isSameProcess(pid, started)) return false;
+  if (!isStillSameProcess(pid, started)) return false;
   const args = commandLine(pid);
   return !!args && isCodexExecCommand(args);
 }
@@ -1309,12 +1319,12 @@ function isPeerAlive(peer, now2 = Date.now()) {
     const pid = owner?.pid ?? peer.pid;
     if (pid <= 1) return false;
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
-    if (!isSameProcess(pid, started)) return false;
+    if (!isStillSameProcess(pid, started)) return false;
     if (peer.agent === "opencode" || peer.agent === "kilo") return now2 - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }
   if (peer.pid <= 1) return false;
-  return isSameProcess(peer.pid, peer.procStart);
+  return isStillSameProcess(peer.pid, peer.procStart);
 }
 function readPeer(id) {
   const m = PEER_DIR_RE.exec(id);
@@ -1353,8 +1363,8 @@ function readPeer(id) {
     address: `${agent}:${slugify(name) || id}`,
     stableName: stable,
     duplicate: sessionOwners(id).length > 1,
-    hasListener: !!listener && isSameProcess(listener.pid, listener.procStart),
-    hasServer: !!presence && isSameProcess(presence.serverPid, void 0),
+    hasListener: !!listener && isStillSameProcess(listener.pid, listener.procStart),
+    hasServer: !!presence && isStillSameProcess(presence.serverPid, void 0),
     version: presence?.version,
     hookRan: session?.source === "hook",
     toolHookRan: fs5.existsSync(path5.join(dir, "tool-hook.json")),
@@ -1376,7 +1386,7 @@ function listPeers() {
     const peer = readPeer(name);
     const pid = peer?.pid ?? (/^\d+$/.test(m[2]) ? Number(m[2]) : void 0);
     if (pid === void 0) continue;
-    if (peer ? !isPeerAlive(peer) : !isSameProcess(pid, void 0)) {
+    if (peer ? !isPeerAlive(peer) : !isStillSameProcess(pid, void 0)) {
       if (peer) notePeerExit(name);
       if (!holdsUnread(name) && !keepsSession(peer)) fs5.rmSync(peerDir(name), { recursive: true, force: true });
       continue;
@@ -1398,7 +1408,7 @@ function isLaunchedCodexTui(peer) {
 function launchedTuis() {
   const tuis = [];
   for (const proc of codexTuiProcesses()) {
-    if (!isSameProcess(proc.pid, proc.start)) continue;
+    if (!isStillSameProcess(proc.pid, proc.start)) continue;
     const launch = codexTuiLaunch(proc.args);
     if (!launch) continue;
     tuis.push({ pid: proc.pid, cwd: proc.cwd || processCwd(proc.pid), threadId: launch.threadId });
@@ -1422,7 +1432,7 @@ function carryLaunchedCodexName(sessionId) {
 }
 function observeLaunchedCodex() {
   for (const proc of codexTuiProcesses()) {
-    if (!isSameProcess(proc.pid, proc.start)) continue;
+    if (!isStillSameProcess(proc.pid, proc.start)) continue;
     const launch = codexTuiLaunch(proc.args);
     if (!launch) continue;
     const cwd = proc.cwd || processCwd(proc.pid);
@@ -1436,7 +1446,7 @@ function observeLaunchedCodex() {
 function observeResumedCodex(proc, threadId, cwd) {
   const id = sessionPeerId("codex", proc.pid, threadId);
   const existing = readSession(id);
-  const hostAlive2 = !!existing && isSameProcess(existing.pid, existing.procStart);
+  const hostAlive2 = !!existing && isStillSameProcess(existing.pid, existing.procStart);
   const home2 = proc.codexHome ?? existing?.codexHome ?? defaultCodexHome();
   if (!existing?.sessionId || !hostAlive2 || proc.codexHome && existing.codexHome !== proc.codexHome) {
     registerSession("codex", proc.pid, {
@@ -1466,7 +1476,7 @@ function observeUnpromptedCodex(proc, cwd) {
   }
   const existing = readSession(id);
   const home2 = proc.codexHome || existing?.codexHome || defaultCodexHome();
-  if (existing?.source === "process" && existing.pid === proc.pid && isSameProcess(proc.pid, existing.procStart) && existing.codexHome === home2 && (existing.cwd || !cwd)) {
+  if (existing?.source === "process" && existing.pid === proc.pid && isStillSameProcess(proc.pid, existing.procStart) && existing.codexHome === home2 && (existing.cwd || !cwd)) {
     linkCodexWrappers(proc, id);
     return;
   }
@@ -3928,6 +3938,7 @@ async function startAcpSession(options) {
       sessionId,
       child,
       resumed,
+      canLoad: initialized?.agentCapabilities?.loadSession === true,
       created,
       request: (method, params) => rpc.request(method, params, method.startsWith("session/set_") ? 12e3 : void 0),
       pending: () => pending > 0,
@@ -4212,7 +4223,7 @@ function readClaudeSocket(id) {
 }
 function claudeSocketArmed(id) {
   const record = readJson(listenerFile(id));
-  return !!record && isSameProcess(record.pid, record.procStart);
+  return !!record && isStillSameProcess(record.pid, record.procStart);
 }
 function readInbound(file) {
   const value = readJson(file)?.crossSessionInbound;
@@ -4449,32 +4460,32 @@ var preview = (body) => safeName(body, "", 160);
 
 // src/bridge/client.ts
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path31, from, to) => `req ${path31} ${from}->${to}`;
-var responseAad = (path31, from, to, nonce) => `res ${path31} ${from}->${to} ${nonce}`;
+var requestAad = (path32, from, to) => `req ${path32} ${from}->${to}`;
+var responseAad = (path32, from, to, nonce) => `res ${path32} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path31, body, timeoutMs2, signal) {
+async function call(target, path32, body, timeoutMs2, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path31, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path32, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path31);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path32);
   const timeout = AbortSignal.timeout(timeoutMs2);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path31}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path32}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path31, wire, timeoutMs: Math.max(1e3, timeoutMs2 - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path32, wire, timeoutMs: Math.max(1e3, timeoutMs2 - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply.error) throw Object.assign(new Error(reply.error), reverse && reply.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path31, self.id, target.id, wire.sealed.n), reply.sealed);
+    return open(key, responseAad(path32, self.id, target.id, wire.sealed.n), reply.sealed);
   }
   return reply.body;
 }
@@ -4948,6 +4959,11 @@ function claimPluginSession(agent, childPid, sessionId, cwd, name) {
   registerListener(agent, childPid, id);
   return id;
 }
+function holdPluginSession(agent, id, sessionId, cwd, pid = process.pid) {
+  registerSession(agent, pid, { sessionId, cwd, source: "plugin" }, id);
+  focusSessionOwner(id, pid);
+  registerListener(agent, pid, id);
+}
 function claimCopilotSession(spawnedPid, sessionId, cwd, name) {
   const id = bindCopilotSession(spawnedPid, sessionId, cwd, name);
   const home2 = process.env.TELEPATHY_HOME;
@@ -5161,6 +5177,10 @@ var SessionSettings = class {
     this.sessionId = sessionId;
     this.offer = readOffer(created);
   }
+  /** The harness was started again on the same session, and `other` has been set up on it. */
+  adopt(other) {
+    this.offer = other.offer;
+  }
   update(raw) {
     if (!Array.isArray(raw?.configOptions)) return false;
     const updated = readOffer(raw);
@@ -5311,7 +5331,7 @@ function markers(dir) {
     const marker = readJson(file);
     if (!marker?.pid) return [];
     const lapsed = marker.until !== void 0 && marker.until < Date.now();
-    return [{ file, live: !lapsed && isAlive(marker.pid) && isSameProcess(marker.pid, marker.procStart) }];
+    return [{ file, live: !lapsed && isAlive(marker.pid) && isStillSameProcess(marker.pid, marker.procStart) }];
   });
 }
 var taskOpen = (dir) => markers(dir).some((m) => m.live);
@@ -5966,6 +5986,146 @@ function suggestPrefixes(request) {
   return out;
 }
 
+// src/agent/rest.ts
+import path28 from "node:path";
+function restAfterMs(env = process.env) {
+  if (/^(?:off|never|0+)$/i.test(env.TELEPATHY_AGENT_REST_MS?.trim() ?? "")) return Number.POSITIVE_INFINITY;
+  return envDurationMs("TELEPATHY_AGENT_REST_MS", 10 * 6e4, env);
+}
+function restingSession(first, wake, onWakeFailed = () => {
+}) {
+  let live = first;
+  let last = first;
+  let closing = Promise.resolve();
+  let waking;
+  let waiting = 0;
+  let closed = false;
+  let listener;
+  let resolveExited = () => {
+  };
+  const exited = new Promise((resolve) => {
+    resolveExited = resolve;
+  });
+  const follow = (session) => {
+    void session.exited.then((code) => {
+      if (live === session) resolveExited(code);
+    });
+  };
+  follow(first);
+  const awake = () => {
+    if (live) return Promise.resolve(live);
+    if (closed) return Promise.reject(new Error("agent exited"));
+    return waking ??= (async () => {
+      await closing;
+      let session;
+      try {
+        session = await wake().catch((err) => {
+          if (closed) throw err;
+          return wake();
+        });
+      } catch (err) {
+        waking = void 0;
+        if (!closed) onWakeFailed(err.message);
+        closed = true;
+        resolveExited(1);
+        throw err;
+      }
+      live = last = session;
+      waking = void 0;
+      follow(session);
+      if (listener) session.onConfigChanged(listener);
+      if (closed) session.close();
+      return session;
+    })();
+  };
+  const through = async (run) => {
+    if (live) return run(live);
+    waiting++;
+    let session;
+    try {
+      session = await awake();
+    } finally {
+      waiting--;
+    }
+    return run(session);
+  };
+  return {
+    sessionId: first.sessionId,
+    resumed: first.resumed,
+    created: first.created,
+    canLoad: first.canLoad,
+    get child() {
+      return last.child;
+    },
+    exited,
+    busy: () => live?.busy() ?? false,
+    pending: () => live?.pending() ?? waiting > 0,
+    betweenTurns: (job) => through((session) => session.betweenTurns(job)),
+    request: (method, params) => through((session) => session.request(method, params)),
+    prompt: (...args) => through((session) => session.prompt(...args)).catch(() => false),
+    cancelTurn: () => live?.cancelTurn() ?? false,
+    releaseStdin: () => live?.releaseStdin(),
+    onConfigChanged(next) {
+      listener = next;
+      live?.onConfigChanged(next);
+    },
+    finishHistory: () => last.finishHistory(),
+    resting: () => !live && !waking && !closed,
+    async rest() {
+      const session = live;
+      if (!session || closed || session.busy() || session.pending()) return false;
+      live = void 0;
+      session.close();
+      await (closing = session.exited.then(() => session.finishHistory()).catch(() => void 0));
+      return true;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      if (live) live.close();
+      else if (!waking) void closing.then(() => resolveExited(0));
+    }
+  };
+}
+function under(root, table) {
+  const children = /* @__PURE__ */ new Map();
+  for (const proc of table) children.set(proc.ppid, [...children.get(proc.ppid) ?? [], proc]);
+  const out = [];
+  const stack = [...children.get(root) ?? []];
+  for (let proc = stack.pop(); proc; proc = stack.pop()) {
+    out.push(proc);
+    stack.push(...children.get(proc.pid) ?? []);
+  }
+  return out;
+}
+var StandingProcesses = class {
+  known = /* @__PURE__ */ new Set();
+  helpers = /* @__PURE__ */ new Set();
+  /** Before the first tool call. `root` is the process telepathy started. */
+  note(root, table = snapshot()) {
+    const own = table.find((proc) => proc.pid === root);
+    const script = own?.command.split(/\s+/).slice(0, 2).map((word) => path28.basename(word)).at(-1);
+    for (const proc of under(root, table)) {
+      this.known.add(proc.command);
+      const bin = proc.command.split(/\s+/)[0] ?? "";
+      if (proc.ppid === root && script && bin.includes(`/${script}/`)) this.helpers.add(path28.dirname(bin));
+    }
+  }
+  /** Command lines the agent started that still run. Undefined when the process list can't be read. */
+  left(root, table = snapshot()) {
+    if (!table.some((proc) => proc.pid === root)) return void 0;
+    return under(root, table).map((proc) => proc.command).filter((command) => !this.known.has(command) && !this.helpers.has(path28.dirname(command.split(/\s+/)[0] ?? "")));
+  }
+};
+function snapshot() {
+  const lines = commandLines(0);
+  return [...processTable(0).values()].flatMap((info) => {
+    const command = lines.get(info.pid);
+    return command && !/^\(.*\)$|<defunct>/.test(command) ? [{ pid: info.pid, ppid: info.ppid, command }] : [];
+  });
+}
+var actsLater = (title) => /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(title ?? "");
+
 // src/agent/reviewer.ts
 var reviewMs = () => envDurationMs("TELEPATHY_REVIEW_TIMEOUT_MS", 9e4);
 var MAX_REVIEWS = 20;
@@ -6120,16 +6280,16 @@ function createReviewer(spec, launch, address2, log) {
 // src/web/runtime.ts
 import crypto10 from "node:crypto";
 import fs26 from "node:fs";
-import path29 from "node:path";
+import path30 from "node:path";
 
 // src/web/launch.ts
 import { spawn as spawn7 } from "node:child_process";
 import fs25 from "node:fs";
-import path28 from "node:path";
+import path29 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-var webDir = () => path28.join(stateDir(), "web");
-var webFile = () => path28.join(webDir(), "server.json");
-var pauseFile = () => path28.join(webDir(), "paused.json");
+var webDir = () => path29.join(stateDir(), "web");
+var webFile = () => path29.join(webDir(), "server.json");
+var pauseFile = () => path29.join(webDir(), "paused.json");
 var webPaused = () => fs25.existsSync(pauseFile());
 var origin = (host) => `http://127.0.0.1:${host.port}`;
 var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -6142,15 +6302,15 @@ function needsRefresh(host, automatic) {
   return !automatic && !!host.tracksOwners && VERSION !== "0.0.0-dev" && (!host.version || isNewer(VERSION, host.version));
 }
 function serverArgs() {
-  const here = path28.dirname(fileURLToPath2(import.meta.url));
-  for (const file of [path28.join(here, "web.mjs"), path28.join(here, "main.ts")]) {
+  const here = path29.dirname(fileURLToPath2(import.meta.url));
+  for (const file of [path29.join(here, "web.mjs"), path29.join(here, "main.ts")]) {
     if (fs25.existsSync(file)) return [file];
   }
-  return [path28.resolve(process.argv[1]), "web-host"];
+  return [path29.resolve(process.argv[1]), "web-host"];
 }
 async function ensureWeb(automatic = false) {
   if (!automatic && webPaused()) fs25.rmSync(pauseFile(), { force: true });
-  const lock = path28.join(ensureDir(webDir()), "launch");
+  const lock = path29.join(ensureDir(webDir()), "launch");
   const deadline = Date.now() + 1e4;
   do {
     if (automatic && webPaused()) return;
@@ -6171,7 +6331,7 @@ async function ensureWeb(automatic = false) {
       const other = running();
       if (other && !needsRefresh(other, automatic)) return other;
       const node = process.versions.bun ? "node" : process.execPath;
-      const home2 = path28.resolve(stateDir());
+      const home2 = path29.resolve(stateDir());
       const env = mcpChildEnv(withoutSessionMarkers(process.env));
       env.TELEPATHY_HOME = home2;
       delete env.TELEPATHY_WEB_UPGRADE_PID;
@@ -6207,7 +6367,7 @@ async function ensureWeb(automatic = false) {
 }
 
 // src/web/runtime.ts
-var ownerDir = () => path29.join(webDir(), "owners");
+var ownerDir = () => path30.join(webDir(), "owners");
 function automaticWebEnabled() {
   return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
 }
@@ -6216,7 +6376,7 @@ function keepWebRunning() {
   if (!automaticWebEnabled()) return () => {
   };
   if (!registration) {
-    const file = path29.join(ownerDir(), `${process.pid}-${crypto10.randomUUID()}.json`);
+    const file = path30.join(ownerDir(), `${process.pid}-${crypto10.randomUUID()}.json`);
     const owner = { pid: process.pid, start: procStart(process.pid) };
     let launching = false;
     let knownPid;
@@ -6286,7 +6446,7 @@ function parentPresent(spec) {
   if (!spec.remote) {
     if (isPeerAlive(readPeer(spec.parent.id))) return true;
     const own = spec.parentProcess;
-    return !!own && isSameProcess(own.pid, own.procStart);
+    return !!own && isStillSameProcess(own.pid, own.procStart);
   }
   const { device: id, parentId } = spec.remote;
   const device = knownDevices().find((d) => d.id === id);
@@ -6295,7 +6455,7 @@ function parentPresent(spec) {
 }
 function explainStartError(harness, bin, message) {
   if (harness !== "codex" || !/error loading config/i.test(message)) return message;
-  return `${message.replace(/\.?\s*$/, "")}. This ${path30.basename(bin)} runs a Codex older than your codex CLI, which can't read a setting the CLI does: Zed's retired adapter does. \`telepathy update\` replaces it, or run \`npm uninstall -g @zed-industries/codex-acp && npm install -g @agentclientprotocol/codex-acp\`.`;
+  return `${message.replace(/\.?\s*$/, "")}. This ${path31.basename(bin)} runs a Codex older than your codex CLI, which can't read a setting the CLI does: Zed's retired adapter does. \`telepathy update\` replaces it, or run \`npm uninstall -g @zed-industries/codex-acp && npm install -g @agentclientprotocol/codex-acp\`.`;
 }
 var RESULT_RETRIES = 3;
 var resultRetryMs = () => envDurationMs("TELEPATHY_AGENT_RESULT_RETRY_MS", 6e4);
@@ -6320,16 +6480,22 @@ async function runAgent(dir) {
   const transcript = transcriptFile(dir);
   const out = fs27.createWriteStream(transcript, { flags: "a" });
   const write = (text) => out.write(text);
-  const log = fs27.createWriteStream(path30.join(dir, "host.log"), { flags: "a" });
+  const log = fs27.createWriteStream(path31.join(dir, "host.log"), { flags: "a" });
   const label = agentLabel(spec.harness);
   const standalone = spec.origin === "cli";
   const notes = [];
   let segment = "";
   let segmentOpen = false;
+  let lastActive = Date.now();
+  let hadTurn = false;
+  let toolsUsed = false;
+  let keepsHarness = false;
+  let standing = new StandingProcesses();
   const resuming = spec.resume?.sessionId;
   let replaying = !!resuming;
   const onSessionUpdate = (params) => {
     if (replaying) return;
+    lastActive = Date.now();
     const update = (params ?? {}).update ?? params;
     if (update.sessionUpdate === "agent_message_chunk") {
       const text = update.content?.type === "text" || typeof update.content?.text === "string" ? update.content?.text ?? "" : "";
@@ -6348,6 +6514,8 @@ async function runAgent(dir) {
       return;
     }
     if (update.sessionUpdate === "tool_call") {
+      toolsUsed = true;
+      if (actsLater(update.title)) keepsHarness = true;
       segmentOpen = false;
       write(`
 
@@ -6403,7 +6571,7 @@ async function runAgent(dir) {
   };
   const takeHeldReport = () => {
     if (!peerId2) return void 0;
-    const file = path30.join(peerDir(peerId2), "parent-report.json");
+    const file = path31.join(peerDir(peerId2), "parent-report.json");
     const held = readJson(file);
     try {
       fs27.rmSync(file, { force: true });
@@ -6412,6 +6580,7 @@ async function runAgent(dir) {
     return held?.body?.trim() || void 0;
   };
   const onTurnEnd = (result) => {
+    hadTurn = true;
     const rawFinal = segment.trim();
     const held = takeHeldReport();
     const final = !held ? rawFinal : !rawFinal ? held : rawFinal.includes(held) ? rawFinal : `${held}
@@ -6554,36 +6723,38 @@ ${reviewed.trim()}` : ""}`,
 Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new Date()).toISOString()}, in ${spec.cwd}.
 `
   );
-  let session;
+  let raw;
   let peerId2;
-  try {
-    session = await startAcpSession({
-      agent: spec.harness,
-      bin,
-      args: acpArgs(harness.acp, bin),
-      cwd: spec.cwd,
-      headless: true,
-      env: launchEnv(spec.harness, spec.slug),
-      emit: (line) => {
-        log.write(line.endsWith("\n") ? line : `${line}
+  const open2 = (resumeSessionId, ownedResume) => startAcpSession({
+    agent: spec.harness,
+    bin,
+    args: acpArgs(harness.acp, bin),
+    cwd: spec.cwd,
+    headless: true,
+    env: launchEnv(spec.harness, spec.slug),
+    emit: (line) => {
+      log.write(line.endsWith("\n") ? line : `${line}
 `);
-        if (/no telepathy tools/.test(line)) notes.push("It has no telepathy tools, so it cannot message other sessions. Its final message still reaches you.");
-      },
-      stream: () => {
-      },
-      trace: (line) => log.write(line),
-      onSessionUpdate,
-      ...resuming ? { resumeSessionId: resuming, ownedResume: spec.nativeOwned === true } : {},
-      onTurnEnd,
-      askPermission,
-      onTurnSettled: () => {
-        if (peerId2) writeStatus(peerId2, "idle");
-        if (state.working) {
-          state.working = false;
-          save();
-        }
+      if (/no telepathy tools/.test(line) && !peerId2) notes.push("It has no telepathy tools, so it cannot message other sessions. Its final message still reaches you.");
+    },
+    stream: () => {
+    },
+    trace: (line) => log.write(line),
+    onSessionUpdate,
+    ...resumeSessionId ? { resumeSessionId, ownedResume } : {},
+    onTurnEnd,
+    askPermission,
+    onTurnSettled: () => {
+      lastActive = Date.now();
+      if (peerId2) writeStatus(peerId2, "idle");
+      if (state.working) {
+        state.working = false;
+        save();
       }
-    });
+    }
+  });
+  try {
+    raw = await open2(resuming, spec.nativeOwned === true);
   } catch (err) {
     out.end();
     return fail(explainStartError(spec.harness, bin, err.message));
@@ -6591,8 +6762,8 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
   replaying = false;
   segment = "";
   segmentOpen = false;
-  if (resuming && !session.resumed) {
-    session.close();
+  if (resuming && !raw.resumed) {
+    raw.close();
     write(`
 
 \u2014 not resumed: ${label} could not load session ${resuming}
@@ -6600,6 +6771,56 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
     out.end();
     return fail(`could not load its saved conversation (session ${resuming})`);
   }
+  const pluginPeer = pluginInstalled(spec.harness);
+  const claim = (from) => claimPluginSession(spec.harness, from.child.pid, from.sessionId, spec.cwd, spec.slug);
+  const wake = async () => {
+    write(`
+
+\u2014 waking: ${label} loads its saved conversation (${now()})
+`);
+    replaying = true;
+    standing = new StandingProcesses();
+    toolsUsed = false;
+    let next;
+    try {
+      next = await open2(raw.sessionId, true);
+      if (!next.resumed) throw new Error("it could not load its saved conversation");
+      const again = new SessionSettings(next.request, next.sessionId, next.created);
+      next.onConfigChanged((update) => again.update(update));
+      await again.apply({ model: spec.model, effort: spec.effort }, true);
+      settings.adopt(again);
+    } catch (err) {
+      next?.close();
+      await next?.exited;
+      throw err;
+    } finally {
+      replaying = false;
+      segment = "";
+      segmentOpen = false;
+      lastActive = Date.now();
+    }
+    if (pluginPeer && next.child.pid && peerId2) {
+      claim(next);
+      focusSessionOwner(peerId2, next.child.pid);
+    }
+    learnStanding(next);
+    state.resting = false;
+    save();
+    return next;
+  };
+  let wakeError;
+  const session = restingSession(raw, wake, (error) => {
+    wakeError = error;
+  });
+  const learnStanding = (from) => {
+    const mine = standing;
+    for (const ms of [0, 1500, 4e3, 8e3]) {
+      setTimeout(() => {
+        if (mine === standing && !toolsUsed && from.child.pid && from.child.exitCode === null) mine.note(from.child.pid);
+      }, ms).unref();
+    }
+  };
+  learnStanding(raw);
   const settings = new SessionSettings(session.request, session.sessionId, session.created);
   session.onConfigChanged((update) => settings.update(update));
   try {
@@ -6612,8 +6833,7 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
     out.end();
     return fail(err.message);
   }
-  const pluginPeer = pluginInstalled(spec.harness);
-  peerId2 = pluginPeer && session.child.pid ? claimPluginSession(spec.harness, session.child.pid, session.sessionId, spec.cwd, spec.slug) : registerHostedPeer(spec.harness, spec.cwd, spec.slug).peerId;
+  peerId2 = pluginPeer && raw.child.pid ? claim(raw) : registerHostedPeer(spec.harness, spec.cwd, spec.slug).peerId;
   writeHosted(peerId2, standalone ? void 0 : spec.parent.address);
   const peer = readPeer(peerId2);
   self = { id: peerId2, agent: spec.harness, name: peer?.name ?? spec.slug, address: peer?.address ?? `${spec.harness}:${spec.slug}` };
@@ -6635,13 +6855,13 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
     state.working = value;
     save();
   };
-  const submit = (text, stillPending2, withdrawn, onStart, claim, operator = false) => {
+  const submit = (text, stillPending2, withdrawn, onStart, claim2, operator = false) => {
     setWorking(true);
     const accepted = session.prompt(text, stillPending2, withdrawn, () => {
       setWorking(true);
       writeStatus(peerId2, "busy");
       onStart?.();
-    }, claim, operator);
+    }, claim2, operator);
     void accepted.then((ok) => {
       if (!ok && !session.busy()) {
         setWorking(false);
@@ -6676,11 +6896,11 @@ ${text}`);
   save();
   const stopPump = startInboxPump(
     peerId2,
-    (text, stillPending2, withdrawn, claim) => submit(text, stillPending2, withdrawn, () => write(`
+    (text, stillPending2, withdrawn, claim2) => submit(text, stillPending2, withdrawn, () => write(`
 
 ## Message \xB7 ${now()}
 
-${text}`), claim)
+${text}`), claim2)
   );
   const task = {
     id: newMessageId(),
@@ -6732,6 +6952,35 @@ ${taskText}`);
       session.close();
     }
   }, Math.min(5e3, Math.max(250, orphan / 3)));
+  const restAfter = restAfterMs();
+  const restTimer = Number.isFinite(restAfter) && session.canLoad ? setInterval(() => {
+    if (session.resting() || stopRequested || !hadTurn || keepsHarness || state.working || session.busy() || session.pending()) return;
+    if (Date.now() - lastActive < restAfter || pendingMessages(peerId2).length) return;
+    const left = session.child.pid ? standing.left(session.child.pid) : void 0;
+    if (!left || left.length) {
+      lastActive = Date.now();
+      log.write(left ? `not resting: still running ${left.slice(0, 3).join(" | ").slice(0, 300)}
+` : "not resting: the process list could not be read\n");
+      return;
+    }
+    state.resting = true;
+    save();
+    write(`
+
+\u2014 resting: nothing to do for ${span(restAfter)}, so its ${label} process is closed until the next message (${now()})
+`);
+    reviewer?.close();
+    reviewer = void 0;
+    void session.rest().then((rested) => {
+      if (!rested) {
+        state.resting = false;
+        save();
+      } else if (session.resting() && pluginPeer) {
+        holdPluginSession(spec.harness, peerId2, session.sessionId, spec.cwd);
+        writeStatus(peerId2, "idle");
+      }
+    });
+  }, Math.min(3e4, Math.max(200, restAfter / 4))) : void 0;
   const shutdown = () => {
     stopReason ??= "it was stopped (stop_agent, or a signal)";
     stopRequested = true;
@@ -6742,7 +6991,7 @@ ${taskText}`);
   const code = await session.exited;
   controls.close();
   if (!stopRequested) {
-    stopReason = `its ${agentLabel(spec.harness)} process exited${code ? ` with code ${code}` : ""}`;
+    stopReason = wakeError ? `its ${agentLabel(spec.harness)} process was closed while it had nothing to do, and could not be started again: ${wakeError}` : `its ${agentLabel(spec.harness)} process exited${code ? ` with code ${code}` : ""}`;
     write(`
 
 \u2014 stopped: ${stopReason}
@@ -6753,6 +7002,7 @@ ${taskText}`);
   stopping = true;
   reviewer?.close();
   clearInterval(watch);
+  clearInterval(restTimer);
   stopPump();
   await pushes.catch(() => void 0);
   await session.finishHistory();
@@ -6767,6 +7017,7 @@ ${taskText}`);
   await new Promise((resolve) => out.end(() => resolve()));
   log.end();
   state.status = "stopped";
+  state.resting = false;
   if (stopReason) state.stopReason = stopReason;
   state.stoppedAt = (/* @__PURE__ */ new Date()).toISOString();
   save();

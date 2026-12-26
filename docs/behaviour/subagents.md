@@ -67,6 +67,15 @@ current settings in the error. A model change leaves the permission mode alone.
   reload) is not the session ending, and neither is a moment the session is missing from telepathy's registry while
   Claude Code's own process still runs. When the harness exits on its own (a crash, a sign-out), the parent gets a
   report saying so.
+- **Resting:** an agent with nothing to do for 10 minutes closes its harness process, which for a Codex with its MCP
+  servers is often 500 MB or more. Its small host stays, so the agent is listed, idle and reachable as before. The next
+  message from any session, a model change or a prompt in the [dashboard](console.md) starts the harness again and loads
+  the saved conversation (ACP `session/load`) with the same mode, model and effort, before the message goes in. The
+  transcript notes both. What lives only in the harness's own process does not come back, such as variables in a
+  JavaScript REPL. An agent keeps its harness while a command it started is still running, after it used a tool that acts
+  later by a timer (Claude's `ScheduleWakeup`, `CronCreate` and `Monitor`), and when its harness can't load a saved
+  session. If it can't be started again, the send fails, the parent gets a report, and the agent is stopped like any
+  other. `TELEPATHY_AGENT_REST_MS` changes the time, and `off` turns it off.
 - **Resuming:** a `send_message` to an agent this session started that has stopped, for any of those reasons,
   resumes it. Its host starts again on the same folder, worktree and settings, loads the harness's saved
   conversation (ACP `session/load`), and delivers the message; the original task is not sent again. The reply says it

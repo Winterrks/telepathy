@@ -6,7 +6,7 @@ import { confirmWaitEnabled, transcriptHasMarker } from './confirm.ts';
 import { archivePending, formatForClaudeSocket, messageMarker, pendingMessages } from './messages.ts';
 import { ensureDir, envDurationMs, inboxDir, peerDir, readJson, writeJsonAtomic } from './paths.ts';
 import { claudeConfigDir, isDeliveryOwner, type Peer, readPeer, sessionOwners } from './peers.ts';
-import { isSameProcess, procStart } from './proc.ts';
+import { isStillSameProcess, procStart } from './proc.ts';
 
 /**
  * Claude Code's per-session inbox socket, documented at
@@ -110,7 +110,7 @@ export function readClaudeSocket(id: string): ClaudeSocket | undefined {
 /** True while the recipient's own server is posting to the socket. The monitor stays out of its way. */
 export function claudeSocketArmed(id: string): boolean {
   const record = readJson<ListenerRecord>(listenerFile(id));
-  return !!record && isSameProcess(record.pid, record.procStart);
+  return !!record && isStillSameProcess(record.pid, record.procStart);
 }
 
 function writeArmed(id: string): void {

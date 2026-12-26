@@ -175,6 +175,11 @@ export class SessionSettings {
     this.offer = readOffer(created);
   }
 
+  /** The harness was started again on the same session, and `other` has been set up on it. */
+  adopt(other: SessionSettings): void {
+    this.offer = other.offer;
+  }
+
   update(raw: unknown): boolean {
     if (!Array.isArray((raw as { configOptions?: unknown })?.configOptions)) return false;
     const updated = readOffer(raw);

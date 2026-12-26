@@ -31,6 +31,7 @@ export function psCommand(): string {
 export function clearProcessListCache(): void {
   cache = undefined;
   argsCache = undefined;
+  ownStart = undefined;
 }
 
 /** One `ps` call for the whole table; cached briefly because listing peers checks many pids. */
@@ -73,7 +74,11 @@ export function isAlive(pid: number): boolean {
   }
 }
 
+/** This process's own start time doesn't change, and its records are rewritten every second. */
+let ownStart: string | undefined;
+
 export function procStart(pid: number): string | undefined {
+  if (pid === process.pid) return (ownStart ??= processTable().get(pid)?.start);
   return processTable().get(pid)?.start;
 }
 
@@ -88,6 +93,23 @@ export function isSameProcess(pid: number, recordedStart: string | undefined): b
   // read fresh start times outside the listing (in particular, before signalling a process).
   const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === undefined || current === recordedStart;
+}
+
+/** How long a start time read once still identifies a process that has been alive since. */
+const IDENTITY_MS = 30_000;
+
+/**
+ * {@link isSameProcess} for the checks that repeat for as long as a session runs (who owns it, is it still there).
+ * Each server, monitor and agent host makes them several times a second, and a whole process table for each kept a
+ * machine with thirty sessions busy with `ps`. A process that ended is still noticed at once. Only its number going
+ * to a new process within 30 seconds of the last look would be missed, and numbers don't come round that fast.
+ * Before signalling a process, use {@link isSameProcess}.
+ */
+export function isStillSameProcess(pid: number, recordedStart: string | undefined): boolean {
+  if (!isAlive(pid)) return false;
+  if (!recordedStart) return true;
+  if (!listing && cache && Date.now() - cache.at < IDENTITY_MS && cache.table.get(pid)?.start === recordedStart) return true;
+  return isSameProcess(pid, recordedStart);
 }
 
 /** A process's full command line, when `ps` can read it. */

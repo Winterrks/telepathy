@@ -51,7 +51,7 @@ describe('start_agent as an MCP task (Claude Code)', () => {
   });
   const inbox = () => path.join(sb.home, 'peers', 'claude-boss', 'inbox');
   const messages = () =>
-    (fs.existsSync(inbox()) ? fs.readdirSync(inbox()) : []).sort().map((file) => JSON.parse(fs.readFileSync(path.join(inbox(), file), 'utf8')));
+    (fs.existsSync(inbox()) ? fs.readdirSync(inbox()) : []).filter((file) => file.endsWith('.json')).sort().map((file) => JSON.parse(fs.readFileSync(path.join(inbox(), file), 'utf8')));
   const state = (address: string) => JSON.parse(fs.readFileSync(path.join(sb.home, 'agents', address.replace(':', '-'), 'state.json'), 'utf8'));
 
   test('the report is the task\'s result, a follow-up is a task of its own, and no message is sent', async () => {

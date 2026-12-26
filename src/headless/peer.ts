@@ -168,6 +168,16 @@ export function claimPluginSession(agent: Agent, childPid: number, sessionId: st
   return id;
 }
 
+/**
+ * The harness of a session telepathy hosts has been closed for a while (src/agent/rest.ts). The session stays this
+ * process's until the harness is back and {@link claimPluginSession} hands it over.
+ */
+export function holdPluginSession(agent: Agent, id: string, sessionId: string, cwd: string, pid = process.pid): void {
+  registerSession(agent, pid, { sessionId, cwd, source: 'plugin' }, id);
+  focusSessionOwner(id, pid);
+  registerListener(agent, pid, id);
+}
+
 function claimCopilotSession(spawnedPid: number, sessionId: string, cwd: string, name?: string): string {
   const id = bindCopilotSession(spawnedPid, sessionId, cwd, name);
   const home = process.env.TELEPATHY_HOME;

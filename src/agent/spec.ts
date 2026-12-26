@@ -72,6 +72,8 @@ export interface AgentState {
   worktreeKept?: boolean;
   /** A turn is running: a call about it can open a task that follows that turn (src/agent/mcp-tasks.ts). */
   working?: boolean;
+  /** Its harness is closed until the next message (src/agent/rest.ts). It is still ready and reachable. */
+  resting?: boolean;
   /** The harness has no auto mode over ACP: every permission request it makes comes to the parent, or its reviewer. */
   noAutoMode?: boolean;
 }

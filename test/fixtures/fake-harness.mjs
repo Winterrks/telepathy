@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // One stand-in for every harness CLI. The test names it with FAKE_ARGV0 (claude, codex, gemini, …).
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -215,6 +216,8 @@ if (args[0] === '--version') {
           params: { sessionId, update: { sessionUpdate: status ? 'tool_call_update' : 'tool_call', toolCallId: 'run-1', title: 'npm test', kind: 'execute', status: status ?? 'pending' } },
         });
       tool();
+      // FAKE_ACP_LEAVE_MS: a command the agent left running in the background, for that long.
+      if (process.env.FAKE_ACP_LEAVE_MS && !turns) spawn(process.execPath, ['-e', `setTimeout(() => {}, ${Number(process.env.FAKE_ACP_LEAVE_MS)})`, 'left-running'], { stdio: 'ignore' });
       tool('completed');
       // FAKE_ACP_HOLD_MS: a long turn, as an agent at work has.
       const hold = Number(process.env.FAKE_ACP_HOLD_MS || 0);
@@ -317,7 +320,7 @@ if (args[0] === '--version') {
         id: msg.id,
         result: {
           protocolVersion: 1,
-          agentCapabilities: { mcpCapabilities, ...(process.env.FAKE_ACP_OPTIONS === '1' ? { sessionCapabilities: { options: {} } } : {}) },
+          agentCapabilities: { mcpCapabilities, ...(process.env.FAKE_ACP_LOAD === '1' ? { loadSession: true } : {}), ...(process.env.FAKE_ACP_OPTIONS === '1' ? { sessionCapabilities: { options: {} } } : {}) },
           agentInfo: { name, version: '0' },
           ...(process.env.FAKE_ACP_STEERING === '1' ? { _meta: { steering: { supported: true } } } : {}),
         },

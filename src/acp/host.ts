@@ -83,6 +83,8 @@ export interface AcpSession {
    * including a Copilot session that was stopped before it ever had a turn.
    */
   resumed: boolean;
+  /** The agent said it can load a saved session (`agentCapabilities.loadSession`). */
+  canLoad: boolean;
   /** What `session/new` (or `session/load`) returned: modes, models and config options when the agent has them. */
   created: unknown;
   /** One request on this session's connection, such as `session/set_config_option`. */
@@ -664,6 +666,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession | 
       sessionId,
       child,
       resumed,
+      canLoad: (initialized as { agentCapabilities?: { loadSession?: unknown } } | undefined)?.agentCapabilities?.loadSession === true,
       created,
       request: (method, params) => rpc.request(method, params, method.startsWith('session/set_') ? 12_000 : undefined),
       pending: () => pending > 0,

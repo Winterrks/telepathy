@@ -5,7 +5,7 @@ import path from 'node:path';
 import { harnesses, resolvedAcpBin } from '../cli/harnesses.ts';
 import { type Agent, isAgent } from '../core/agents.ts';
 import { ensureDir, envDurationMs, readJson, writeJsonAtomic } from '../core/paths.ts';
-import { isAlive, isSameProcess } from '../core/proc.ts';
+import { isAlive, isStillSameProcess } from '../core/proc.ts';
 
 /**
  * start_agent and follow-ups as MCP tasks (the MCP tasks extension, protocol revision 2026-07-28), where the client
@@ -167,7 +167,7 @@ function markers(dir: string): { file: string; live: boolean }[] {
     const marker = readJson<OpenMarker>(file);
     if (!marker?.pid) return [];
     const lapsed = marker.until !== undefined && marker.until < Date.now();
-    return [{ file, live: !lapsed && isAlive(marker.pid) && isSameProcess(marker.pid, marker.procStart) }];
+    return [{ file, live: !lapsed && isAlive(marker.pid) && isStillSameProcess(marker.pid, marker.procStart) }];
   });
 }
 

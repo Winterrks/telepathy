@@ -817,6 +817,7 @@ function isAlive(pid) {
   }
 }
 function procStart(pid) {
+  if (pid === process.pid) return ownStart ??= processTable().get(pid)?.start;
   return processTable().get(pid)?.start;
 }
 function isSameProcess(pid, recordedStart) {
@@ -824,6 +825,12 @@ function isSameProcess(pid, recordedStart) {
   if (!recordedStart) return true;
   const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
   return current === void 0 || current === recordedStart;
+}
+function isStillSameProcess(pid, recordedStart) {
+  if (!isAlive(pid)) return false;
+  if (!recordedStart) return true;
+  if (!listing && cache && Date.now() - cache.at < IDENTITY_MS && cache.table.get(pid)?.start === recordedStart) return true;
+  return isSameProcess(pid, recordedStart);
 }
 function commandLines(maxAgeMs = 500) {
   if (argsCache && Date.now() - argsCache.at < maxAgeMs) return argsCache.table;
@@ -904,13 +911,14 @@ function descendantPids(root) {
   }
   return out;
 }
-var cache, listing, commandLine, argsCache, isStreamJsonClaude;
+var cache, listing, ownStart, IDENTITY_MS, commandLine, argsCache, isStreamJsonClaude;
 var init_proc = __esm({
   "src/core/proc.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
     init_agents();
     init_agents();
+    IDENTITY_MS = 3e4;
     commandLine = (pid) => psField(pid, "args");
     isStreamJsonClaude = (pid) => /--input-format[=\s]+stream-json/.test(commandLine(pid) ?? "");
   }
@@ -1234,7 +1242,7 @@ function sessionToken(sessionId) {
   return /^[A-Za-z0-9]/.test(safe) ? safe : void 0;
 }
 function sessionOwners(id) {
-  const live = (readJson(ownersFile(id)) ?? []).filter((owner) => isSameProcess(owner.pid, owner.procStart));
+  const live = (readJson(ownersFile(id)) ?? []).filter((owner) => isStillSameProcess(owner.pid, owner.procStart));
   if (live.length <= 1) return live;
   return live.filter((owner) => !live.some((other) => other.pid !== owner.pid && descendantPids(owner.pid).includes(other.pid)));
 }
@@ -1469,7 +1477,7 @@ function displayName(agent, pid, key, cwd) {
 }
 function hostedSupervisorAlive(peer) {
   const rec = readJson(path8.join(peerDir(peer.id), "hosted.json"));
-  return !!rec && typeof rec.pid === "number" && isSameProcess(rec.pid, rec.procStart);
+  return !!rec && typeof rec.pid === "number" && isStillSameProcess(rec.pid, rec.procStart);
 }
 function codexExecAlive(peer) {
   const session = readSession(peer.id);
@@ -1477,7 +1485,7 @@ function codexExecAlive(peer) {
   const owners = sessionOwners(peer.id);
   const pid = owners[0]?.pid ?? session.pid;
   const started = owners[0]?.procStart ?? session.procStart;
-  if (!isSameProcess(pid, started)) return false;
+  if (!isStillSameProcess(pid, started)) return false;
   const args = commandLine(pid);
   return !!args && isCodexExecCommand(args);
 }
@@ -1494,12 +1502,12 @@ function isPeerAlive(peer, now = Date.now()) {
     const pid = owner?.pid ?? peer.pid;
     if (pid <= 1) return false;
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
-    if (!isSameProcess(pid, started)) return false;
+    if (!isStillSameProcess(pid, started)) return false;
     if (peer.agent === "opencode" || peer.agent === "kilo") return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }
   if (peer.pid <= 1) return false;
-  return isSameProcess(peer.pid, peer.procStart);
+  return isStillSameProcess(peer.pid, peer.procStart);
 }
 function readPeer(id) {
   const m = PEER_DIR_RE.exec(id);
@@ -1538,8 +1546,8 @@ function readPeer(id) {
     address: `${agent}:${slugify(name) || id}`,
     stableName: stable,
     duplicate: sessionOwners(id).length > 1,
-    hasListener: !!listener && isSameProcess(listener.pid, listener.procStart),
-    hasServer: !!presence && isSameProcess(presence.serverPid, void 0),
+    hasListener: !!listener && isStillSameProcess(listener.pid, listener.procStart),
+    hasServer: !!presence && isStillSameProcess(presence.serverPid, void 0),
     version: presence?.version,
     hookRan: session?.source === "hook",
     toolHookRan: fs8.existsSync(path8.join(dir, "tool-hook.json")),
@@ -1561,7 +1569,7 @@ function listPeers() {
     const peer = readPeer(name);
     const pid = peer?.pid ?? (/^\d+$/.test(m[2]) ? Number(m[2]) : void 0);
     if (pid === void 0) continue;
-    if (peer ? !isPeerAlive(peer) : !isSameProcess(pid, void 0)) {
+    if (peer ? !isPeerAlive(peer) : !isStillSameProcess(pid, void 0)) {
       if (peer) notePeerExit(name);
       if (!holdsUnread(name) && !keepsSession(peer)) fs8.rmSync(peerDir(name), { recursive: true, force: true });
       continue;
@@ -1583,7 +1591,7 @@ function isLaunchedCodexTui(peer) {
 function launchedTuis() {
   const tuis = [];
   for (const proc of codexTuiProcesses()) {
-    if (!isSameProcess(proc.pid, proc.start)) continue;
+    if (!isStillSameProcess(proc.pid, proc.start)) continue;
     const launch = codexTuiLaunch(proc.args);
     if (!launch) continue;
     tuis.push({ pid: proc.pid, cwd: proc.cwd || processCwd(proc.pid), threadId: launch.threadId });
@@ -1607,7 +1615,7 @@ function carryLaunchedCodexName(sessionId) {
 }
 function observeLaunchedCodex() {
   for (const proc of codexTuiProcesses()) {
-    if (!isSameProcess(proc.pid, proc.start)) continue;
+    if (!isStillSameProcess(proc.pid, proc.start)) continue;
     const launch = codexTuiLaunch(proc.args);
     if (!launch) continue;
     const cwd = proc.cwd || processCwd(proc.pid);
@@ -1621,7 +1629,7 @@ function observeLaunchedCodex() {
 function observeResumedCodex(proc, threadId, cwd) {
   const id = sessionPeerId("codex", proc.pid, threadId);
   const existing = readSession(id);
-  const hostAlive2 = !!existing && isSameProcess(existing.pid, existing.procStart);
+  const hostAlive2 = !!existing && isStillSameProcess(existing.pid, existing.procStart);
   const home2 = proc.codexHome ?? existing?.codexHome ?? defaultCodexHome();
   if (!existing?.sessionId || !hostAlive2 || proc.codexHome && existing.codexHome !== proc.codexHome) {
     registerSession("codex", proc.pid, {
@@ -1651,7 +1659,7 @@ function observeUnpromptedCodex(proc, cwd) {
   }
   const existing = readSession(id);
   const home2 = proc.codexHome || existing?.codexHome || defaultCodexHome();
-  if (existing?.source === "process" && existing.pid === proc.pid && isSameProcess(proc.pid, existing.procStart) && existing.codexHome === home2 && (existing.cwd || !cwd)) {
+  if (existing?.source === "process" && existing.pid === proc.pid && isStillSameProcess(proc.pid, existing.procStart) && existing.codexHome === home2 && (existing.cwd || !cwd)) {
     linkCodexWrappers(proc, id);
     return;
   }
@@ -4575,7 +4583,7 @@ function readClaudeSocket(id) {
 }
 function claudeSocketArmed(id) {
   const record = readJson(listenerFile(id));
-  return !!record && isSameProcess(record.pid, record.procStart);
+  return !!record && isStillSameProcess(record.pid, record.procStart);
 }
 function readInbound(file) {
   const value = readJson(file)?.crossSessionInbound;

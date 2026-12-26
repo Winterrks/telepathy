@@ -8,17 +8,18 @@ import { type Agent, agentLabel, SESSION_MARKERS } from '../core/agents.ts';
 import { deliverLocal } from '../core/deliver.ts';
 import { sendRemote } from '../bridge/remote.ts';
 import { isOnline, knownDevices } from '../bridge/state.ts';
-import { formatAsUserTurn, type Message, newMessageId, type Party } from '../core/messages.ts';
+import { formatAsUserTurn, type Message, newMessageId, type Party, pendingMessages } from '../core/messages.ts';
 import { ensureDir, envDurationMs, peerDir, readJson, writeJsonAtomic } from '../core/paths.ts';
-import { isPeerAlive, notePeerExit, readPeer } from '../core/peers.ts';
-import { isSameProcess, procStart } from '../core/proc.ts';
+import { focusSessionOwner, isPeerAlive, notePeerExit, readPeer } from '../core/peers.ts';
+import { isStillSameProcess, procStart } from '../core/proc.ts';
 import { removeCleanWorktree } from './worktree.ts';
 import { writeStatus } from '../core/status.ts';
-import { claimPluginSession, clearHosted, registerHostedPeer, startInboxPump, writeHeadlessRecord, writeHosted } from '../headless/peer.ts';
+import { claimPluginSession, clearHosted, holdPluginSession, registerHostedPeer, startInboxPump, writeHeadlessRecord, writeHosted } from '../headless/peer.ts';
 import { SessionSettings } from './configure.ts';
 import { maintainOnUse } from '../history/maintenance.ts';
 import { serveControls } from '../acp/controls.ts';
 import { allowedBy, readPolicy, requestInfo, suggestPrefixes } from './policy.ts';
+import { actsLater, restAfterMs, type RestingSession, restingSession, StandingProcesses } from './rest.ts';
 import { createReviewer, type Reviewer } from './reviewer.ts';
 import { forgetLostTasks, limitNotice, offerEvent, takeBack, type TaskEvent, taskFollow, taskPickupMs } from './task.ts';
 import {
@@ -58,7 +59,7 @@ function parentPresent(spec: AgentSpec): boolean | undefined {
     if (isPeerAlive(readPeer(spec.parent.id))) return true;
     // The registry can miss a session for a moment (a hook rewriting its files, a re-login); its process can't.
     const own = spec.parentProcess;
-    return !!own && isSameProcess(own.pid, own.procStart);
+    return !!own && isStillSameProcess(own.pid, own.procStart);
   }
   const { device: id, parentId } = spec.remote;
   const device = knownDevices().find((d) => d.id === id);
@@ -117,11 +118,18 @@ export async function runAgent(dir: string): Promise<number> {
   // The last unbroken run of agent text in a turn is its final message. A tool call or a thought ends a run.
   let segment = '';
   let segmentOpen = false;
+  /** When it last did anything, and what decides whether its harness may rest (src/agent/rest.ts). */
+  let lastActive = Date.now();
+  let hadTurn = false;
+  let toolsUsed = false;
+  let keepsHarness = false;
+  let standing = new StandingProcesses();
   /** Resuming: the harness replays the saved conversation while it loads, which is neither transcript nor report. */
   const resuming = spec.resume?.sessionId;
   let replaying = !!resuming;
   const onSessionUpdate = (params: unknown) => {
     if (replaying) return;
+    lastActive = Date.now();
     const update = (((params ?? {}) as { update?: unknown }).update ?? params) as {
       sessionUpdate?: string;
       content?: { type?: string; text?: string };
@@ -143,6 +151,8 @@ export async function runAgent(dir: string): Promise<number> {
       return;
     }
     if (update.sessionUpdate === 'tool_call') {
+      toolsUsed = true;
+      if (actsLater(update.title)) keepsHarness = true;
       segmentOpen = false;
       write(`\n\n- tool: ${update.title ?? update.kind ?? update.toolCallId ?? 'call'}${update.status ? ` (${update.status})` : ''}`);
       return;
@@ -211,6 +221,7 @@ export async function runAgent(dir: string): Promise<number> {
   };
 
   const onTurnEnd = (result: { stopReason?: string; error?: string }) => {
+    hadTurn = true;
     const rawFinal = segment.trim();
     const held = takeHeldReport();
     const final = !held ? rawFinal : !rawFinal ? held : rawFinal.includes(held) ? rawFinal : `${held}\n\n${rawFinal}`;
@@ -354,27 +365,29 @@ export async function runAgent(dir: string): Promise<number> {
           `in ${spec.cwd}.\n`,
   );
 
-  let session: AcpSession;
+  let raw: AcpSession;
   let peerId: string | undefined;
-  try {
-    session = await startAcpSession({
+  /** Starts the harness: new, or with a saved conversation loaded. */
+  const open = (resumeSessionId?: string, ownedResume?: boolean) =>
+    startAcpSession({
       agent: spec.harness,
       bin,
-      args: acpArgs(harness.acp, bin),
+      args: acpArgs(harness.acp!, bin),
       cwd: spec.cwd,
       headless: true,
       env: launchEnv(spec.harness, spec.slug),
       emit: (line) => {
         log.write(line.endsWith('\n') ? line : `${line}\n`);
-        if (/no telepathy tools/.test(line)) notes.push('It has no telepathy tools, so it cannot message other sessions. Its final message still reaches you.');
+        if (/no telepathy tools/.test(line) && !peerId) notes.push('It has no telepathy tools, so it cannot message other sessions. Its final message still reaches you.');
       },
       stream: () => {},
       trace: (line) => log.write(line),
       onSessionUpdate,
-      ...(resuming ? { resumeSessionId: resuming, ownedResume: spec.nativeOwned === true } : {}),
+      ...(resumeSessionId ? { resumeSessionId, ownedResume } : {}),
       onTurnEnd,
       askPermission,
       onTurnSettled: () => {
+        lastActive = Date.now();
         if (peerId) writeStatus(peerId, 'idle');
         if (state.working) {
           state.working = false;
@@ -382,6 +395,8 @@ export async function runAgent(dir: string): Promise<number> {
         }
       },
     });
+  try {
+    raw = await open(resuming, spec.nativeOwned === true);
   } catch (err) {
     out.end();
     return fail(explainStartError(spec.harness, bin, (err as Error).message));
@@ -389,13 +404,65 @@ export async function runAgent(dir: string): Promise<number> {
   replaying = false;
   segment = '';
   segmentOpen = false;
-  if (resuming && !session.resumed) {
+  if (resuming && !raw.resumed) {
     // A new session would be an agent that remembers nothing of its task: say so rather than go on in one.
-    session.close();
+    raw.close();
     write(`\n\n— not resumed: ${label} could not load session ${resuming}\n`);
     out.end();
     return fail(`could not load its saved conversation (session ${resuming})`);
   }
+
+  const pluginPeer = pluginInstalled(spec.harness);
+  /** The peer is the session the harness's own plugin registers, under the process that runs it now. */
+  const claim = (from: AcpSession) => claimPluginSession(spec.harness, from.child.pid!, from.sessionId, spec.cwd, spec.slug);
+
+  /** A harness that rested is started again: same conversation, same mode, model and effort. */
+  const wake = async (): Promise<AcpSession> => {
+    write(`\n\n— waking: ${label} loads its saved conversation (${now()})\n`);
+    replaying = true;
+    standing = new StandingProcesses();
+    toolsUsed = false;
+    let next: AcpSession | undefined;
+    try {
+      next = await open(raw.sessionId, true);
+      if (!next.resumed) throw new Error('it could not load its saved conversation');
+      const again = new SessionSettings(next.request, next.sessionId, next.created);
+      next.onConfigChanged((update) => again.update(update));
+      await again.apply({ model: spec.model, effort: spec.effort }, true);
+      settings.adopt(again);
+    } catch (err) {
+      next?.close();
+      await next?.exited;
+      throw err;
+    } finally {
+      replaying = false;
+      segment = '';
+      segmentOpen = false;
+      lastActive = Date.now();
+    }
+    if (pluginPeer && next.child.pid && peerId) {
+      claim(next);
+      focusSessionOwner(peerId, next.child.pid);
+    }
+    learnStanding(next);
+    state.resting = false;
+    save();
+    return next;
+  };
+  let wakeError: string | undefined;
+  const session: RestingSession = restingSession(raw, wake, (error) => {
+    wakeError = error;
+  });
+  /** The MCP servers come up over the first seconds. What starts after the first tool call may be the agent's own. */
+  const learnStanding = (from: AcpSession) => {
+    const mine = standing;
+    for (const ms of [0, 1500, 4000, 8000]) {
+      setTimeout(() => {
+        if (mine === standing && !toolsUsed && from.child.pid && from.child.exitCode === null) mine.note(from.child.pid);
+      }, ms).unref();
+    }
+  };
+  learnStanding(raw);
 
   const settings = new SessionSettings(session.request, session.sessionId, session.created);
   session.onConfigChanged((update) => settings.update(update));
@@ -410,10 +477,9 @@ export async function runAgent(dir: string): Promise<number> {
     return fail((err as Error).message);
   }
 
-  const pluginPeer = pluginInstalled(spec.harness);
   peerId =
-    pluginPeer && session.child.pid
-      ? claimPluginSession(spec.harness, session.child.pid, session.sessionId, spec.cwd, spec.slug)
+    pluginPeer && raw.child.pid
+      ? claim(raw)
       : registerHostedPeer(spec.harness, spec.cwd, spec.slug).peerId;
   writeHosted(peerId, standalone ? undefined : spec.parent.address);
   const peer = readPeer(peerId);
@@ -526,6 +592,35 @@ export async function runAgent(dir: string): Promise<number> {
       session.close();
     }
   }, Math.min(5000, Math.max(250, orphan / 3)));
+  // Between tasks the harness is only memory: close it, stay reachable, and start it again for the next message.
+  const restAfter = restAfterMs();
+  const restTimer = Number.isFinite(restAfter) && session.canLoad
+    ? setInterval(() => {
+        if (session.resting() || stopRequested || !hadTurn || keepsHarness || state.working || session.busy() || session.pending()) return;
+        if (Date.now() - lastActive < restAfter || pendingMessages(peerId!).length) return;
+        const left = session.child.pid ? standing.left(session.child.pid) : undefined;
+        if (!left || left.length) {
+          // Look again after another while, not on every tick.
+          lastActive = Date.now();
+          log.write(left ? `not resting: still running ${left.slice(0, 3).join(' | ').slice(0, 300)}\n` : 'not resting: the process list could not be read\n');
+          return;
+        }
+        state.resting = true;
+        save();
+        write(`\n\n— resting: nothing to do for ${span(restAfter)}, so its ${label} process is closed until the next message (${now()})\n`);
+        reviewer?.close();
+        reviewer = undefined;
+        void session.rest().then((rested) => {
+          if (!rested) {
+            state.resting = false;
+            save();
+          } else if (session.resting() && pluginPeer) {
+            holdPluginSession(spec.harness, peerId!, session.sessionId, spec.cwd);
+            writeStatus(peerId!, 'idle');
+          }
+        });
+      }, Math.min(30_000, Math.max(200, restAfter / 4)))
+    : undefined;
   const shutdown = () => {
     stopReason ??= 'it was stopped (stop_agent, or a signal)';
     stopRequested = true;
@@ -538,7 +633,9 @@ export async function runAgent(dir: string): Promise<number> {
   controls.close();
   if (!stopRequested) {
     // The harness ended on its own (a crash, a sign-out): the parent hears it instead of finding the agent gone.
-    stopReason = `its ${agentLabel(spec.harness)} process exited${code ? ` with code ${code}` : ''}`;
+    stopReason = wakeError
+      ? `its ${agentLabel(spec.harness)} process was closed while it had nothing to do, and could not be started again: ${wakeError}`
+      : `its ${agentLabel(spec.harness)} process exited${code ? ` with code ${code}` : ''}`;
     write(`\n\n— stopped: ${stopReason}\n`);
     const body = `${self?.address ?? spec.slug} stopped: ${stopReason}. Its transcript: ${transcriptFile(dir)}. A message to it with telepathy's send_message resumes it in its saved conversation.`;
     if (!standalone && !(await offerToTask({ kind: 'result', body, failed: true }))) await tellParent(body, 'agent-result');
@@ -546,6 +643,7 @@ export async function runAgent(dir: string): Promise<number> {
   stopping = true;
   reviewer?.close();
   clearInterval(watch);
+  clearInterval(restTimer);
   stopPump();
   await pushes.catch(() => undefined);
   await session.finishHistory();
@@ -558,6 +656,7 @@ export async function runAgent(dir: string): Promise<number> {
   log.end();
   // Last, so whoever waits for `stopped` reads a finished transcript.
   state.status = 'stopped';
+  state.resting = false;
   if (stopReason) state.stopReason = stopReason;
   state.stoppedAt = new Date().toISOString();
   save();

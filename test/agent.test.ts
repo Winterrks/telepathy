@@ -322,6 +322,8 @@ describe('start_agent', () => {
         /^Resumed opencode:crash-early in its saved OpenCode conversation \(it had stopped at \S+: its OpenCode process exited with code 3\)\.\nMessage delivered to opencode:crash-early/,
       );
       assert.equal(calls('session/load').at(-1).params.sessionId, sessionId);
+      // This sender doesn't wait for the confirmation (TELEPATHY_CONFIRM_WAIT), so the prompt can follow the reply.
+      await waitFor(() => /Still there\?/.test(calls('session/prompt').at(-1).params.prompt[0].text), 15_000);
       const prompts = calls('session/prompt').map((c) => c.params.prompt[0].text as string);
       assert.equal(prompts.filter((text) => text.includes('Do it.')).length, 1, 'the original task is not sent again');
       assert.match(prompts.at(-1)!, /Still there\?/);

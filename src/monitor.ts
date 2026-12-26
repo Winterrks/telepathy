@@ -6,7 +6,7 @@ import { claimInbox, formatMonitorLine } from './core/messages.ts';
 import { ensureDir, inboxDir, peerDir, readJson } from './core/paths.ts';
 import { isDeliveryOwner, linkedPeerId, peerId, registerListener } from './core/peers.ts';
 import { argvFlag } from './core/argv.ts';
-import { findAgent, isAlive, isSameProcess, parseAgent } from './core/proc.ts';
+import { findAgent, isAlive, isStillSameProcess, parseAgent } from './core/proc.ts';
 import { keepWebRunning } from './web/runtime.ts';
 
 /**
@@ -92,7 +92,7 @@ function stop(code = 0): void {
 
 function listenerHeldByOther(): boolean {
   const existing = readJson<{ pid?: number; procStart?: string }>(listenerFile());
-  return !!existing?.pid && existing.pid !== process.pid && isSameProcess(existing.pid, existing.procStart);
+  return !!existing?.pid && existing.pid !== process.pid && isStillSameProcess(existing.pid, existing.procStart);
 }
 
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, stop);

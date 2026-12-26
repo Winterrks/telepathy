@@ -1555,7 +1555,9 @@ function isAlive(pid) {
     return err.code === "EPERM";
   }
 }
+var ownStart;
 function procStart(pid) {
+  if (pid === process.pid) return ownStart ??= processTable().get(pid)?.start;
   return processTable().get(pid)?.start;
 }
 function isSameProcess(pid, recordedStart) {

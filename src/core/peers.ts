@@ -7,7 +7,7 @@ import { configuredEnv, ensureDir, inboxDir, peerDir, peersDir, readJson, stateD
 import { VERSION } from './version.ts';
 import { type CodexTuiProc, codexTuiLaunch, codexTuiProcesses, isCodexExecCommand, processCwd } from './codex-launch.ts';
 import { codexThreadLoaded } from './codex-threads.ts';
-import { commandLine, descendantPids, isSameProcess, procStart } from './proc.ts';
+import { commandLine, descendantPids, isStillSameProcess, procStart } from './proc.ts';
 
 export { agentLabel };
 
@@ -143,7 +143,7 @@ const rememberedFile = (agent: Agent, sessionId: string) =>
 
 /** Live processes that have claimed this session, oldest claimant first. The first one owns delivery. */
 export function sessionOwners(id: string): OwnerRecord[] {
-  const live = (readJson<OwnerRecord[]>(ownersFile(id)) ?? []).filter((owner) => isSameProcess(owner.pid, owner.procStart));
+  const live = (readJson<OwnerRecord[]>(ownersFile(id)) ?? []).filter((owner) => isStillSameProcess(owner.pid, owner.procStart));
   if (live.length <= 1) return live;
   // An ACP launcher or npm wrapper (`opencode acp`, `.bin/copilot`) and the child it spawned for the same
   // session are one launch tree, not a duplicate session: the inner process is the one running the plugin.
@@ -593,7 +593,7 @@ const isThreadKeyed = (peer: Pick<Peer, 'agent' | 'id' | 'sessionId'>) => peer.a
  */
 function hostedSupervisorAlive(peer: Peer): boolean {
   const rec = readJson<{ pid?: number; procStart?: string }>(path.join(peerDir(peer.id), 'hosted.json'));
-  return !!rec && typeof rec.pid === 'number' && isSameProcess(rec.pid, rec.procStart);
+  return !!rec && typeof rec.pid === 'number' && isStillSameProcess(rec.pid, rec.procStart);
 }
 
 /**
@@ -608,7 +608,7 @@ function codexExecAlive(peer: Peer): boolean {
   const owners = sessionOwners(peer.id);
   const pid = owners[0]?.pid ?? session.pid;
   const started = owners[0]?.procStart ?? session.procStart;
-  if (!isSameProcess(pid, started)) return false;
+  if (!isStillSameProcess(pid, started)) return false;
   const args = commandLine(pid);
   return !!args && isCodexExecCommand(args);
 }
@@ -628,13 +628,13 @@ export function isPeerAlive(peer: Peer | undefined, now = Date.now()): boolean {
     const pid = owner?.pid ?? peer.pid;
     if (pid <= 1) return false;
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
-    if (!isSameProcess(pid, started)) return false;
+    if (!isStillSameProcess(pid, started)) return false;
     // OpenCode and Kilo keep every session the service ever opened. A session counts only while it is in use.
     if (peer.agent === 'opencode' || peer.agent === 'kilo') return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }
   if (peer.pid <= 1) return false;
-  return isSameProcess(peer.pid, peer.procStart);
+  return isStillSameProcess(peer.pid, peer.procStart);
 }
 
 /** Builds the view of one registered agent process, or undefined when nothing is registered for it. */
@@ -678,8 +678,8 @@ export function readPeer(id: string): Peer | undefined {
     address: `${agent}:${slugify(name) || id}`,
     stableName: stable,
     duplicate: sessionOwners(id).length > 1,
-    hasListener: !!listener && isSameProcess(listener.pid, listener.procStart),
-    hasServer: !!presence && isSameProcess(presence.serverPid, undefined),
+    hasListener: !!listener && isStillSameProcess(listener.pid, listener.procStart),
+    hasServer: !!presence && isStillSameProcess(presence.serverPid, undefined),
     version: presence?.version,
     hookRan: session?.source === 'hook',
     toolHookRan: fs.existsSync(path.join(dir, 'tool-hook.json')),
@@ -703,7 +703,7 @@ export function listPeers(): Peer[] {
     const peer = readPeer(name);
     const pid = peer?.pid ?? (/^\d+$/.test(m[2]) ? Number(m[2]) : undefined);
     if (pid === undefined) continue; // not registered yet
-    if (peer ? !isPeerAlive(peer) : !isSameProcess(pid, undefined)) {
+    if (peer ? !isPeerAlive(peer) : !isStillSameProcess(pid, undefined)) {
       // The session is gone (or its pid was reused). The directory can stay so a resume reclaims the id and any
       // mail that was already in flight. It is not a mailbox for a new send.
       if (peer) notePeerExit(name);
@@ -735,7 +735,7 @@ function isLaunchedCodexTui(peer: Peer): boolean {
 function launchedTuis(): { pid: number; cwd?: string; threadId?: string }[] {
   const tuis: { pid: number; cwd?: string; threadId?: string }[] = [];
   for (const proc of codexTuiProcesses()) {
-    if (!isSameProcess(proc.pid, proc.start)) continue;
+    if (!isStillSameProcess(proc.pid, proc.start)) continue;
     const launch = codexTuiLaunch(proc.args);
     if (!launch) continue;
     tuis.push({ pid: proc.pid, cwd: proc.cwd || processCwd(proc.pid), threadId: launch.threadId });
@@ -772,7 +772,7 @@ function carryLaunchedCodexName(sessionId: string): string | undefined {
  */
 function observeLaunchedCodex(): void {
   for (const proc of codexTuiProcesses()) {
-    if (!isSameProcess(proc.pid, proc.start)) continue;
+    if (!isStillSameProcess(proc.pid, proc.start)) continue;
     const launch = codexTuiLaunch(proc.args);
     if (!launch) continue;
     const cwd = proc.cwd || processCwd(proc.pid);
@@ -787,7 +787,7 @@ function observeLaunchedCodex(): void {
 function observeResumedCodex(proc: CodexTuiProc, threadId: string, cwd: string | undefined): void {
   const id = sessionPeerId('codex', proc.pid, threadId);
   const existing = readSession(id);
-  const hostAlive = !!existing && isSameProcess(existing.pid, existing.procStart);
+  const hostAlive = !!existing && isStillSameProcess(existing.pid, existing.procStart);
   const home = proc.codexHome ?? existing?.codexHome ?? defaultCodexHome();
   if (!existing?.sessionId || !hostAlive || (proc.codexHome && existing.codexHome !== proc.codexHome)) {
     registerSession('codex', proc.pid, {
@@ -823,7 +823,7 @@ function observeUnpromptedCodex(proc: CodexTuiProc, cwd: string | undefined): vo
   if (
     existing?.source === 'process' &&
     existing.pid === proc.pid &&
-    isSameProcess(proc.pid, existing.procStart) &&
+    isStillSameProcess(proc.pid, existing.procStart) &&
     existing.codexHome === home &&
     (existing.cwd || !cwd)
   ) {
