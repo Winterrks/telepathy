@@ -1519,7 +1519,7 @@ var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    VERSION = true ? "0.16.3" : "0.0.0-dev";
+    VERSION = true ? "0.16.4" : "0.0.0-dev";
   }
 });
 

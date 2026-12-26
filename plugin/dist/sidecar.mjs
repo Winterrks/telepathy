@@ -156,7 +156,7 @@ function withoutSessionMarkers(env) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.16.3" : "0.0.0-dev";
+var VERSION = true ? "0.16.4" : "0.0.0-dev";
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";

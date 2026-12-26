@@ -86,7 +86,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.3" : "0.0.0-dev";
+var VERSION = true ? "0.16.4" : "0.0.0-dev";
 
 // src/core/installs.ts
 var versionParts = (v) => v.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
