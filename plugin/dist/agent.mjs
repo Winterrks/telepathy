@@ -6124,7 +6124,11 @@ function snapshot() {
     return command && !/^\(.*\)$|<defunct>/.test(command) ? [{ pid: info.pid, ppid: info.ppid, command }] : [];
   });
 }
-var actsLater = (title) => /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(title ?? "");
+var actsLater = (call2) => {
+  const name = call2._meta?.claudeCode?.toolName;
+  if (typeof name === "string") return /^(?:ScheduleWakeup|CronCreate|Monitor|Agent|Task|Workflow)$/.test(name);
+  return /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(call2.title ?? "");
+};
 
 // src/agent/reviewer.ts
 var reviewMs = () => envDurationMs("TELEPATHY_REVIEW_TIMEOUT_MS", 9e4);
@@ -6515,7 +6519,7 @@ async function runAgent(dir) {
     }
     if (update.sessionUpdate === "tool_call") {
       toolsUsed = true;
-      if (actsLater(update.title)) keepsHarness = true;
+      if (actsLater(update)) keepsHarness = true;
       segmentOpen = false;
       write(`
 

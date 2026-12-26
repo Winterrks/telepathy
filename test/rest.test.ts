@@ -50,10 +50,13 @@ describe('what keeps a harness awake', () => {
   });
 
   test('tools that act later by a timer do; the time is a setting that can be off', () => {
-    assert.equal(actsLater('ScheduleWakeup'), true);
-    assert.equal(actsLater('CronCreate (every morning)'), true);
-    assert.equal(actsLater('npm run monitor'), false);
-    assert.equal(actsLater(undefined), false);
+    assert.equal(actsLater({ title: 'ScheduleWakeup' }), true);
+    assert.equal(actsLater({ title: 'CronCreate (every morning)' }), true);
+    assert.equal(actsLater({ title: 'npm run monitor' }), false);
+    assert.equal(actsLater({}), false);
+    const claude = (toolName: string) => actsLater({ title: 'Look into the failing test', _meta: { claudeCode: { toolName } } });
+    for (const tool of ['Agent', 'Task', 'Workflow', 'Monitor']) assert.equal(claude(tool), true, tool);
+    for (const tool of ['Bash', 'Read', 'TaskOutput']) assert.equal(claude(tool), false, tool);
     assert.equal(restAfterMs({}), 600_000);
     assert.equal(restAfterMs({ TELEPATHY_AGENT_REST_MS: '5000' }), 5000);
     for (const off of ['off', '0', 'never']) assert.equal(restAfterMs({ TELEPATHY_AGENT_REST_MS: off }), Number.POSITIVE_INFINITY);

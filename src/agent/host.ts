@@ -137,6 +137,7 @@ export async function runAgent(dir: string): Promise<number> {
       kind?: string;
       status?: string;
       toolCallId?: string;
+      _meta?: unknown;
     };
     if (update.sessionUpdate === 'agent_message_chunk') {
       const text = update.content?.type === 'text' || typeof update.content?.text === 'string' ? (update.content?.text ?? '') : '';
@@ -152,7 +153,7 @@ export async function runAgent(dir: string): Promise<number> {
     }
     if (update.sessionUpdate === 'tool_call') {
       toolsUsed = true;
-      if (actsLater(update.title)) keepsHarness = true;
+      if (actsLater(update)) keepsHarness = true;
       segmentOpen = false;
       write(`\n\n- tool: ${update.title ?? update.kind ?? update.toolCallId ?? 'call'}${update.status ? ` (${update.status})` : ''}`);
       return;

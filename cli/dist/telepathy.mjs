@@ -34090,7 +34090,11 @@ var init_rest = __esm({
         return under(root, table).map((proc) => proc.command).filter((command) => !this.known.has(command) && !this.helpers.has(path55.dirname(command.split(/\s+/)[0] ?? "")));
       }
     };
-    actsLater = (title) => /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(title ?? "");
+    actsLater = (call2) => {
+      const name = call2._meta?.claudeCode?.toolName;
+      if (typeof name === "string") return /^(?:ScheduleWakeup|CronCreate|Monitor|Agent|Task|Workflow)$/.test(name);
+      return /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(call2.title ?? "");
+    };
   }
 });
 
@@ -34336,7 +34340,7 @@ async function runAgent(dir) {
     }
     if (update.sessionUpdate === "tool_call") {
       toolsUsed = true;
-      if (actsLater(update.title)) keepsHarness = true;
+      if (actsLater(update)) keepsHarness = true;
       segmentOpen = false;
       write(`
 

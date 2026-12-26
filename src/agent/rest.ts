@@ -187,7 +187,12 @@ export function snapshot(): Proc[] {
 }
 
 /**
- * Tools that make a harness act later on its own, by a timer in its own process: Claude's wakeups, schedules and
- * monitors. An agent that used one keeps its harness, which would otherwise miss the moment.
+ * Tools whose work goes on inside the harness's own process after a turn, where no process list shows it: Claude's
+ * wakeups, schedules and monitors, its own subagents and its workflows. An agent that used one keeps its harness.
+ * Claude's adapter names the tool in `_meta` (its title there is a description); others only have the title.
  */
-export const actsLater = (title: string | undefined) => /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(title ?? '');
+export const actsLater = (call: { title?: string; _meta?: unknown }) => {
+  const name = (call._meta as { claudeCode?: { toolName?: unknown } } | undefined)?.claudeCode?.toolName;
+  if (typeof name === 'string') return /^(?:ScheduleWakeup|CronCreate|Monitor|Agent|Task|Workflow)$/.test(name);
+  return /\b(?:ScheduleWakeup|CronCreate|Monitor)\b/.test(call.title ?? '');
+};

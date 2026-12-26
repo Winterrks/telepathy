@@ -72,8 +72,8 @@ current settings in the error. A model change leaves the permission mode alone.
   message from any session, a model change or a prompt in the [dashboard](console.md) starts the harness again and loads
   the saved conversation (ACP `session/load`) with the same mode, model and effort, before the message goes in. The
   transcript notes both. What lives only in the harness's own process does not come back, such as variables in a
-  JavaScript REPL. An agent keeps its harness while a command it started is still running, after it used a tool that acts
-  later by a timer (Claude's `ScheduleWakeup`, `CronCreate` and `Monitor`), and when its harness can't load a saved
+  JavaScript REPL. An agent keeps its harness while a command it started is still running, after it used a tool whose work goes on
+  inside the harness (Claude's timers, monitors, own subagents and workflows), and when its harness can't load a saved
   session. If it can't be started again, the send fails, the parent gets a report, and the agent is stopped like any
   other. `TELEPATHY_AGENT_REST_MS` changes the time, and `off` turns it off.
 - **Resuming:** a `send_message` to an agent this session started that has stopped, for any of those reasons,
