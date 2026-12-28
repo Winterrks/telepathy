@@ -220,28 +220,28 @@ function copilotTree(root) {
     });
   });
 }
-function stringField(record, ...keys) {
+function stringField(record2, ...keys) {
   for (const key of keys) {
-    const value = record[key];
+    const value = record2[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
   return void 0;
 }
 function installFromRecord(entry) {
   if (!entry || typeof entry !== "object") return void 0;
-  const record = entry;
-  if (record.name !== "telepathy" || record.enabled === false) return void 0;
-  const source = record.source;
+  const record2 = entry;
+  if (record2.name !== "telepathy" || record2.enabled === false) return void 0;
+  const source = record2.source;
   let sourcePath;
   if (source && typeof source === "object") {
     const body = source;
     const kind = typeof body.source === "string" ? body.source : "";
     if (typeof body.path === "string" && (!kind || kind === "local" || kind === "directory")) sourcePath = body.path;
   }
-  const dir = [stringField(record, "cache_path", "cachePath"), sourcePath].find((candidate) => candidate && fs2.existsSync(candidate));
+  const dir = [stringField(record2, "cache_path", "cachePath"), sourcePath].find((candidate) => candidate && fs2.existsSync(candidate));
   if (!dir) return void 0;
-  const marketplace = typeof record.marketplace === "string" && record.marketplace && record.marketplace !== "local" ? record.marketplace : void 0;
-  const version2 = typeof record.version === "string" ? record.version : void 0;
+  const marketplace = typeof record2.marketplace === "string" && record2.marketplace && record2.marketplace !== "local" ? record2.marketplace : void 0;
+  const version2 = typeof record2.version === "string" ? record2.version : void 0;
   return asCopilotInstall(dir, marketplace, version2);
 }
 function installsFromConfigFile(file) {
@@ -984,6 +984,17 @@ function retiredAdapter(acp, env = process.env) {
 import { spawn as spawn3 } from "node:child_process";
 import os5 from "node:os";
 
+// src/acp/failure.ts
+var record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+var words = (value) => typeof value === "string" && value.trim() ? value.trim() : void 0;
+var GENERIC = /^(?:internal|server|unknown) error\.?$/i;
+function rpcErrorText(error) {
+  const message = words(error.message);
+  if (message && !GENERIC.test(message)) return message;
+  const data = record(error.data);
+  return words(error.data) ?? words(data.message) ?? words(data.details) ?? words(record(data.error).message) ?? message ?? "request failed";
+}
+
 // src/acp/rpc.ts
 var LineRpc = class {
   nextId = 1;
@@ -1061,7 +1072,7 @@ var LineRpc = class {
         const waiter = this.pending.get(msg.id);
         if (!waiter) continue;
         this.pending.delete(msg.id);
-        if (msg.error) waiter.reject(new Error(msg.error.message || "request failed"));
+        if (msg.error) waiter.reject(new Error(rpcErrorText(msg.error)));
         else waiter.resolve(msg.result);
       }
     }

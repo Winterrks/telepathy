@@ -1,7 +1,9 @@
 import type { ChildProcess } from 'node:child_process';
+import { rpcErrorText } from './failure.ts';
 
 interface RpcError {
   message?: string;
+  data?: unknown;
 }
 
 interface RpcMessage {
@@ -99,7 +101,7 @@ export class LineRpc {
         const waiter = this.pending.get(msg.id);
         if (!waiter) continue;
         this.pending.delete(msg.id);
-        if (msg.error) waiter.reject(new Error(msg.error.message || 'request failed'));
+        if (msg.error) waiter.reject(new Error(rpcErrorText(msg.error)));
         else waiter.resolve(msg.result);
       }
     }

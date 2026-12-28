@@ -191,11 +191,13 @@ if (args[0] === '--version') {
   let pending = null;
   const rl = readline.createInterface({ input: process.stdin });
   let turns;
+  let readsFailures = false;
   const finishPrompt = async (msg) => {
     const delay = Number(process.env.FAKE_ACP_DELAY_MS || 0);
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     if (process.env.FAKE_ACP_REJECT === '1') {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'rejected' } });
+      // FAKE_ACP_REJECT_ERROR: the whole JSON-RPC error, as a harness that lost its connection sends it.
+      send({ jsonrpc: '2.0', id: msg.id, error: process.env.FAKE_ACP_REJECT_ERROR ? JSON.parse(process.env.FAKE_ACP_REJECT_ERROR) : { code: -32000, message: 'rejected' } });
       return;
     }
     const text = (msg.params?.prompt ?? []).map((part) => part?.text ?? '').filter(Boolean).join('\n');
@@ -220,8 +222,20 @@ if (args[0] === '--version') {
       if (process.env.FAKE_ACP_LEAVE_MS && !turns) spawn(process.execPath, ['-e', `setTimeout(() => {}, ${Number(process.env.FAKE_ACP_LEAVE_MS)})`, 'left-running'], { stdio: 'ignore' });
       tool('completed');
       // FAKE_ACP_HOLD_MS: a long turn, as an agent at work has.
-      const hold = Number(process.env.FAKE_ACP_HOLD_MS || 0);
+      const hold = Number(process.env.FAKE_ACP_HOLD_MS || /hold:(\d+)/.exec(text)?.[1] || 0);
       if (hold > 0) await new Promise((resolve) => setTimeout(resolve, hold));
+      // FAKE_ACP_NOTICE: the harness's own error as the last text of a turn that ends normally, as Antigravity's does.
+      if (process.env.FAKE_ACP_NOTICE) {
+        chunk(process.env.FAKE_ACP_NOTICE, 'agent_message_chunk', 'a2');
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        return;
+      }
+      // FAKE_ACP_FAILURE: codex-acp's answer for a turn that failed, to a client that declared it reads them.
+      if (process.env.FAKE_ACP_FAILURE && readsFailures) {
+        const sessionFailure = { severity: 'error', title: process.env.FAKE_ACP_FAILURE };
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', _meta: { jetbrains: { air: { version: 1, sessionFailure } } } } });
+        return;
+      }
       const turn = (turns = (turns ?? 0) + 1);
       chunk(`Final report ${turn}: `, 'agent_message_chunk', 'a2');
       chunk('all 12 auth tests pass.', 'agent_message_chunk', 'a2');
@@ -311,6 +325,7 @@ if (args[0] === '--version') {
       return;
     }
     if (msg.method === 'initialize') {
+      readsFailures = !!msg.params?.clientCapabilities?._meta?.jetbrains?.air?.capabilities?.includes('sessionFailure');
       // Copilot 1.0.105 advertises http and sse only. A stdio server on session/new is rejected.
       // FAKE_ACP_NO_STDIO makes any harness do the same, so a session/new injection fails the test.
       const noStdio = name === 'copilot' || process.env.FAKE_ACP_NO_STDIO === '1';

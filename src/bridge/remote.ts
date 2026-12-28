@@ -131,13 +131,14 @@ export async function sendRemote(
   body: string,
   extra: Pick<Message, 'kind' | 'transcript'> = {},
   /** `rate: false` for an agent's reports to its parent, which the parent asked for, as a local delivery has none. */
-  opts: { rate?: boolean } = {},
+  opts: { rate?: boolean; /** Names this message, so sending it again after a lost answer can't deliver it twice. */ once?: string } = {},
 ): Promise<SendResult> {
   const device = findDevice(target.slug);
   if (!device) {
     const known = knownDevices().map((d) => d.slug);
     return {
       ok: false,
+      unreachable: true,
       error:
         `No device named "${target.slug}" is reachable. ` +
         (known.length
@@ -145,16 +146,18 @@ export async function sendRemote(
           : 'Run `telepathy bridge start` on both devices; devices of your own tailnet appear by themselves, others need `telepathy bridge pair`.'),
     };
   }
-  if (!bridgeAlive()) return { ok: false, error: `Message failed: ${bridgeDownNote([device.slug])} Nothing was sent.` };
+  if (!bridgeAlive()) return { ok: false, unreachable: true, error: `Message failed: ${bridgeDownNote([device.slug])} Nothing was sent.` };
   if (!isOnline(device)) {
     return {
       ok: false,
+      unreachable: true,
       error: `Message failed: device ${device.slug} is offline (its telepathy bridge is not answering). Nothing was sent.`,
     };
   }
   if (device.incompatible) {
     return {
       ok: false,
+      unreachable: true,
       error:
         `Message failed: device ${device.slug} runs telepathy ${device.version ?? '?'}, which can't talk to this one (${VERSION}). ` +
         'Nothing was sent. The older one updates by itself when its auto-update is on; `telepathy update` there updates now.',
@@ -181,7 +184,7 @@ export async function sendRemote(
   const from = partyOf(self);
   let reply: SendReply;
   try {
-    reply = await call<SendReply>(device, '/v1/send', { from, to, body, budgetMs, ...extra }, budgetMs + marginMs());
+    reply = await call<SendReply>(device, '/v1/send', { from, to, body, budgetMs, ...extra, ...(opts.once ? { once: opts.once } : {}) }, budgetMs + marginMs());
   } catch (err) {
     const code = ((err as Error & { cause?: { code?: string } }).cause ?? {}).code;
     const why = (err as Error).name === 'TimeoutError' ? 'it did not answer before the wait ended' : (err as Error).message;
@@ -193,7 +196,9 @@ export async function sendRemote(
       : `Message not confirmed: the bridge on device ${device.slug} failed (${why}). ` +
         'That device withdraws any copy it could not confirm, so a later turn there will not show it.';
     logEvent({ dir: 'out', device: device.slug, from: from.address, to: `${target.query}@${device.slug}`, ok: false, status: error, preview: preview(body) });
-    return { ok: false, error };
+    // No answer at all, or one that ended on the way: the connection, not a refusal by that device.
+    const cut = !!code || (err as Error).name === 'TimeoutError';
+    return { ok: false, error, ...(cut ? { unreachable: true as const } : {}) };
   }
 
   const peers = reply.recipient ? [...unqualified, asPeer({ ...reply.recipient }, device, false)] : unqualified;

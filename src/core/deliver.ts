@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { agentSpec } from './agents.ts';
-import { stoppedChildNote } from '../agent/spec.ts';
+import { hold } from '../agent/held.ts';
+import { listAgents, stoppedChildNote } from '../agent/spec.ts';
 import { claudeSocketArmed, crossSessionInbound, flushClaudeSocket, readClaudeSocket, type SocketOutcome } from './claude-socket.ts';
 import { codexRunningTurn, rolloutWatch } from './codex-activity.ts';
 import { queueIntoCodex, steerIntoCodex } from './codex-queue.ts';
-import { remoteTarget, sendRemote } from '../bridge/remote.ts';
+import { findDevice, type RemoteTarget, remoteTarget, sendRemote } from '../bridge/remote.ts';
 import {
   archiveMessage,
   formatAsUserTurn,
@@ -28,7 +29,8 @@ import { notifyWake, type WakeResult } from './wake.ts';
 
 export type SendResult =
   | { ok: true; message: Message; recipient: Peer; status: string; delivery: DeliveryReport }
-  | { ok: false; error: string };
+  /** `unreachable`: the recipient's device could not be reached, so the same send can work once it is back. */
+  | { ok: false; error: string; unreachable?: true };
 
 /**
  * When a rung would present the message, if it accepts.
@@ -115,7 +117,10 @@ export async function sendMessage(
     const problem = bodyProblem(body);
     if (problem) return { ok: false, error: problem };
     const remote = remoteTarget(to);
-    if (remote) return await sendRemote(self, remote, body, extra);
+    if (remote) {
+      const sent = await sendRemote(self, remote, body, extra);
+      return !sent.ok && sent.unreachable && !extra.kind ? (holdForParent(self, remote, body) ?? sent) : sent;
+    }
     const sent = await deliverLocal(partyOf(self), to, body, self, extra);
     if (!sent.ok) {
       const stopped = stoppedChildNote(self.id, to);
@@ -125,6 +130,29 @@ export async function sendMessage(
   } finally {
     if (ownsClock) endToolCall();
   }
+}
+
+/**
+ * An agent's message to the session that started it, on a device that can't be reached now: the agent's host
+ * delivers it when the connection is back. Undefined when the message is for anyone else, or `self` is no such agent.
+ */
+function holdForParent(self: Peer, target: RemoteTarget, body: string): SendResult | undefined {
+  const parent = hostedParent(self.id);
+  if (!parent) return undefined;
+  const entry = listAgents().find((e) => e.state?.peerId === self.id && e.state.status === 'ready');
+  const remote = entry?.spec.remote;
+  if (!entry || !remote || findDevice(target.slug)?.id !== remote.device) return undefined;
+  const address = remoteTarget(parent)?.query ?? parent;
+  if (![remote.parentId, address, entry.spec.parent.name].some((name) => name.toLowerCase() === target.query.toLowerCase())) return undefined;
+  hold(entry.dir, body);
+  const recipient: Peer = { ...self, id: entry.spec.parent.id, agent: entry.spec.parent.agent, name: entry.spec.parent.name, address: parent };
+  return {
+    ok: true,
+    message: { id: newMessageId(), from: partyOf(self), to: partyOf(recipient), body, sentAt: new Date().toISOString() },
+    recipient,
+    status: `Held: ${parent} can't be reached right now. telepathy delivers this message as soon as the connection is back, so don't send it again. Go on with your work.`,
+    delivery: { confirmed: false, attempts: [] },
+  };
 }
 
 /**

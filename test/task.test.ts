@@ -17,9 +17,9 @@ describe('start_agent as an MCP task (Claude Code)', () => {
   before(() => {
     sb = makeSandbox();
     bin = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-task-bins-'));
-    for (const name of ['opencode', 'kimi']) {
+    for (const name of ['opencode', 'kimi', 'codex-acp', 'cursor-agent']) {
       const file = path.join(bin, name);
-      fs.writeFileSync(file, `#!/usr/bin/env node\nprocess.env.FAKE_ARGV0 = ${JSON.stringify(name)};\nimport(process.env.FAKE_HARNESS_FILE);\n`);
+      fs.writeFileSync(file, `#!/usr/bin/env node\nprocess.env.FAKE_ARGV0 = ${JSON.stringify(name === 'cursor-agent' ? 'cursor' : name)};\nimport(process.env.FAKE_HARNESS_FILE);\n`);
       fs.chmodSync(file, 0o755);
     }
     parent = fakeAgent();
@@ -322,6 +322,31 @@ describe('start_agent as an MCP task (Claude Code)', () => {
     }
   });
 
+  test("a turn the harness could not finish fails in the harness's own words", async () => {
+    const lost = 'stream disconnected before completion: Network is unreachable (os error 51)';
+    const cases: [string, string, Record<string, string>, string][] = [
+      ['opencode', 'No network', { FAKE_ACP_REJECT: '1', FAKE_ACP_REJECT_ERROR: JSON.stringify({ code: -32603, message: 'Internal error: getaddrinfo ENOTFOUND opencode.ai' }) }, 'Internal error: getaddrinfo ENOTFOUND opencode.ai'],
+      ['opencode', 'Out of usage', { FAKE_ACP_REJECT: '1', FAKE_ACP_REJECT_ERROR: JSON.stringify({ code: -32603, message: 'Internal error', data: { message: 'You’ve hit your usage limit.' } }) }, 'You’ve hit your usage limit.'],
+      ['codex', 'Codex offline', { FAKE_ACP_FAILURE: lost }, lost],
+      ['cursor', 'Plan notice', { FAKE_ACP_NOTICE: 'Upgrade your plan to continue' }, 'Upgrade your plan to continue'],
+    ];
+    for (const [harness, description, extra, words] of cases) {
+      const session = claudeConnection(env(extra));
+      try {
+        await session.request('server/discover');
+        const started = await session.call('start_agent', { harness, description, prompt: 'x' });
+        const id = started.result?.taskId as string;
+        assert.ok(id, JSON.stringify(started));
+        const settled = await session.settle(id);
+        assert.equal(settled.status, 'failed', JSON.stringify(settled));
+        assert.equal(settled.error?.message.split('\n\n(')[0], words);
+        await session.call('stop_agent', { name: id });
+      } finally {
+        await session.close();
+      }
+    }
+  });
+
   test('a failed turn settles the task as failed, a mid-turn send_message does not open a duplicate task, and SendMessage points to send_message', async () => {
     const failing = claudeConnection(env({ FAKE_ACP_REJECT: '1' }));
     try {
@@ -331,7 +356,7 @@ describe('start_agent as an MCP task (Claude Code)', () => {
       const settled = await failing.settle('opencode:rejecting-turn');
       assert.equal(settled.status, 'failed');
       assert.match(settled.statusMessage, /^opencode:rejecting-turn failed\.$/);
-      assert.match(settled.error?.message, /The turn failed: rejected\./);
+      assert.match(settled.error?.message, /^rejected\n\n\(OpenCode agent opencode:rejecting-turn; transcript: /, "the harness's own words, and nothing else of the turn");
       await failing.call('stop_agent', { name: 'opencode:rejecting-turn' });
     } finally {
       await failing.close();

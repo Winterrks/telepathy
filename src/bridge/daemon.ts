@@ -380,6 +380,8 @@ export async function runDaemon(): Promise<number> {
     waiting: Map<string, (response: WireResponse) => void>;
   }
   const links = new Map<string, Link>();
+  /** The last messages that came with a name of their own (`once`), and how each delivery went. */
+  const arrived = new Map<string, Promise<Record<string, unknown>>>();
   /** When this device last reached each device directly. */
   const directAt = new Map<string, number>();
   const reachedDirectly = (id: string) => Date.now() - (directAt.get(id) ?? 0) < onlineWindowMs();
@@ -403,6 +405,7 @@ export async function runDaemon(): Promise<number> {
         budgetMs?: unknown;
         kind?: unknown;
         transcript?: unknown;
+        once?: unknown;
       };
       const from = senderParty(input.from);
       if (!from || typeof input.to !== 'string' || typeof input.body !== 'string') {
@@ -414,10 +417,19 @@ export async function runDaemon(): Promise<number> {
       // A report or permission request from an agent a session here started on that device. Its transcript is there.
       const kind = input.kind === 'agent-result' || input.kind === 'permission' ? input.kind : undefined;
       const transcript = kind && typeof input.transcript === 'string' && input.transcript ? `${clean(input.transcript, 400)} on ${slug}` : undefined;
+      // A report sent again because its answer was lost on the way: one that arrived is not delivered twice.
+      const once = typeof input.once === 'string' && input.once ? `${wire.device} ${input.once.slice(0, 300)}` : undefined;
+      const before = once ? await arrived.get(once)?.catch(() => undefined) : undefined;
+      if (before?.ok === true) return reply(auth, wire, '/v1/send', before);
       busy++;
       let result: Record<string, unknown>;
       try {
-        result = await deliver({ from: qualified, to: input.to, body: input.body, budgetMs, kind, transcript }, budgetMs);
+        const delivering = deliver({ from: qualified, to: input.to, body: input.body, budgetMs, kind, transcript }, budgetMs);
+        if (once) {
+          arrived.set(once, delivering);
+          if (arrived.size > 500) arrived.delete(arrived.keys().next().value!);
+        }
+        result = await delivering;
       } finally {
         busy--;
       }

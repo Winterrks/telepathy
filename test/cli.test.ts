@@ -515,6 +515,8 @@ test('headless ACP adds telepathy only when that harness has no install, and con
     assert.equal(typeof server.env?.TELEPATHY_HOME, 'string');
     assert.equal(server.env?.GH_TOKEN, undefined);
     assert.equal(server.env?.AWS_SECRET_ACCESS_KEY, undefined);
+    // Listed only once it is up, a moment after session/new.
+    await waitFor(() => (launched.err().includes('is up') ? true : undefined));
     const self = sender();
     const started = Date.now();
     const sent = await sendMessage(self, 'copilot:gem', 'early update');

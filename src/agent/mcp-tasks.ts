@@ -33,8 +33,8 @@ export const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 const POLL_MS = 2_000;
 /** How long another device keeps a task open after this server's last poll. */
 const LEASE_MS = 30_000;
-/** No answer from that device for this long, and the task fails. */
-const LOST_MS = 120_000;
+/** No answer from that device for this long, and the task says so. It goes on: the agent does, and its report is held. */
+const AWAY_MS = 10_000;
 
 /** The request's 2026-07-28 envelope says the client takes a task for it. */
 export function clientTakesTasks(ctx: unknown): boolean {
@@ -55,7 +55,7 @@ interface Source {
   log: () => string;
   /** The next report or permission request, now this task's. */
   next: () => TaskEvent | undefined;
-  state: () => { status?: AgentState['status']; error?: string; alive: boolean; lost?: string };
+  state: () => { status?: AgentState['status']; error?: string; alive: boolean; lost?: string; /** Since when its device can't be reached. */ away?: number };
   answered: (request: string) => boolean;
   /** `always` also allows the request's command prefixes from now on. */
   answer: (request: string, allow: boolean, always?: boolean) => void;
@@ -155,8 +155,11 @@ function localSource(entry: AgentEntry, taskId: string, procStart: string | unde
  * An agent on another device: a poll of that device's bridge every couple of seconds keeps the task open there
  * and brings back its state and the next event. `tasks/get` answers from the last poll.
  */
-function remoteSource(self: Peer, device: RemoteDevice, child: RemoteChild, taskId: string, agent?: AgentInfo): Source {
-  const events: TaskEvent[] = [];
+function remoteSource(self: Peer, startDevice: RemoteDevice, child: RemoteChild, taskId: string, agent?: AgentInfo, first?: TaskEvent): Source {
+  const events: TaskEvent[] = first ? [first] : [];
+  /** The last event received, which tells that device it need not give it again. */
+  let ack = first?.id ?? '';
+  let device = startDevice;
   let last = agent;
   let lastAnswer = Date.now();
   let lost: string | undefined;
@@ -166,16 +169,21 @@ function remoteSource(self: Peer, device: RemoteDevice, child: RemoteChild, task
     if (closed || inflight) return;
     inflight = true;
     try {
-      const reply = await agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, leaseMs: LEASE_MS }, 10_000);
+      // After a change of network the device can answer at another address.
+      device = findDevice(child.device) ?? device;
+      const reply = await agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, leaseMs: LEASE_MS, ack }, 10_000);
       if (closed) return;
       if (reply.ok) {
         last = reply.agent;
         lastAnswer = Date.now();
-        if (reply.event) events.push(reply.event);
+        if (reply.event && (!reply.event.id || reply.event.id !== ack)) {
+          ack = reply.event.id ?? '';
+          events.push(reply.event);
+        }
       } else if (!('reached' in reply)) {
         lost = `${childAddress(child)}: ${reply.error}`;
-      } else if (Date.now() - lastAnswer > LOST_MS) {
-        lost = `Lost touch with ${childAddress(child)}: ${reply.error} for ${Math.round(LOST_MS / 60_000)} minutes. It stops by itself if this device stays out of its reach.`;
+      } else if (/not paired/.test(reply.error)) {
+        lost = `${childAddress(child)}: ${reply.error}`;
       }
     } finally {
       inflight = false;
@@ -193,14 +201,22 @@ function remoteSource(self: Peer, device: RemoteDevice, child: RemoteChild, task
     transcript: () => `${last?.transcript ?? 'its transcript'}${on}`,
     log: () => `${last?.log ?? 'its host.log'}${on}`,
     next: () => events.shift(),
-    state: () => ({ status: last?.state?.status, error: last?.state?.error, alive: last?.alive ?? false, lost }),
+    state: () => ({ status: last?.state?.status, error: last?.state?.error, alive: last?.alive ?? false, lost, ...(Date.now() - lastAnswer > AWAY_MS ? { away: lastAnswer } : {}) }),
     answered: (request) => !!last && last.permission !== request,
     answer: (request, allow, always) => {
       // The next poll shows the request answered; until then the task stays as the answer left it.
       if (last) last = { ...last, permission: undefined };
       void agentsRequest(device, self, { op: 'answer', address: child.address, request, allow, ...(always ? { always } : {}) });
     },
-    stop: () => void agentsRequest(device, self, { op: 'stop', address: child.address }, 20_000),
+    stop: () => {
+      // Out of reach, the agent would go on: ask again until that device answers.
+      const ask = async (): Promise<void> => {
+        device = findDevice(child.device) ?? device;
+        const reply = await agentsRequest(device, self, { op: 'stop', address: child.address }, 20_000);
+        if (!reply.ok && 'reached' in reply && !/not paired/.test(reply.error)) setTimeout(() => void ask(), 5_000).unref();
+      };
+      void ask();
+    },
     close: () => {
       if (closed) return;
       closed = true;
@@ -269,6 +285,12 @@ function refresh(task: AgentTask): void {
   if (state.status && !state.alive) {
     if (state.status === 'starting') settle(task, 'failed', { error: { code: -32000, message: `${label} did not start. See ${source.log()}` } });
     else settle(task, 'cancelled', { statusMessage: `${source.address()} has stopped. Transcript: ${source.transcript()}` });
+    return;
+  }
+  if (state.away) {
+    const since = new Date(state.away).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const message = `${source.address()} can't be reached since ${since}. It goes on there, and its report comes when the connection is back.`;
+    if (message !== task.statusMessage) Object.assign(task, { statusMessage: message, lastUpdatedAt: stamp() });
     return;
   }
   if ((!state.status || state.status === 'starting') && Date.now() > Date.parse(source.createdAt) + startWaitMs() + 5_000) {
@@ -370,9 +392,9 @@ async function openFollow(self: Peer, name: string, procStart: string | undefine
   // `followed` is unknown to a bridge from before this: leave its agents alone.
   if (!look.ok || !look.agent.alive || !look.agent.state?.working || look.agent.followed !== false) return undefined;
   const taskId = freeId(childAddress(child));
-  const first = await agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, leaseMs: LEASE_MS }, 10_000);
+  const first = await agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, leaseMs: LEASE_MS, ack: '', fresh: true }, 10_000);
   if (!first.ok) return undefined;
-  const task = createTask(taskId, remoteSource(self, device, child, taskId, first.agent), `${agentLabel(child.harness)} is working: ${child.description}`);
+  const task = createTask(taskId, remoteSource(self, device, child, taskId, first.agent, first.event), `${agentLabel(child.harness)} is working: ${child.description}`);
   return { task, address: childAddress(child) };
 }
 
@@ -396,12 +418,12 @@ async function openRemoteFollowUp(self: Peer, to: string): Promise<{ task: Agent
   if (Array.from(tasks.values()).some((t) => !terminal(t.status) && t.source.address() === address)) return undefined;
   const taskId = freeId(address);
   // The lease is open on that device before the message goes, as a local task's marker is.
-  const first = await agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, leaseMs: LEASE_MS }, 10_000);
+  const first = await agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, leaseMs: LEASE_MS, ack: '', fresh: true }, 10_000);
   if (!first.ok || !first.agent.alive || first.agent.state?.status !== 'ready') {
     if (first.ok) void agentsRequest(device, self, { op: 'poll', address: child.address, task: taskId, close: true });
     return undefined;
   }
-  const task = createTask(taskId, remoteSource(self, device, child, taskId, first.agent), `${agentLabel(child.harness)} is working on your message`);
+  const task = createTask(taskId, remoteSource(self, device, child, taskId, first.agent, first.event), `${agentLabel(child.harness)} is working on your message`);
   return { task, address };
 }
 

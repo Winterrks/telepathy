@@ -46,7 +46,8 @@ message each other.
   self-contained task. It returns at once; each time that agent's turn ends, its final message arrives as a message
   with `kind="agent-result"` and its transcript path. Don't wait or poll. Continue it with `send_message`, and
   `stop_agent` it when you're done. If it has stopped (`stop_agent`, a crash, your session restarting),
-  `send_message` to it resumes it in its saved conversation: don't start a new one to go on. A `kind="permission"` message is it asking for permission: ask your user, then
+  `send_message` to it resumes it in its saved conversation: don't start a new one to go on. A turn that failed (no network, out of usage)
+  reports the harness's own words; nothing restarts it, so send it a message when you want it to go on. A `kind="permission"` message is it asking for permission: ask your user, then
   `answer_permission`. Never answer one on your own. Agents run in auto mode: their harness's own, or for one with
   none (Cursor, OpenCode, Kilo) telepathy's, where a reviewer session approves routine requests. To be asked less,
   do what your user agreed to: `permissions` on `start_agent` sets an allow list of command prefixes;
@@ -55,7 +56,8 @@ message each other.
   while it works, and its permission requests go to your user in a dialog. It ends with your session.
 - **Other devices:** with `telepathy bridge` running, `list_peers` also lists sessions on your other devices.
   Their addresses end in `@<device>` (`codex:api-c3f@laptop`); message them like any other session. A device
-  that is offline fails at once. `start_agent` with `device` runs the agent on one of them, when that device
+  that is offline fails at once. An agent you started there goes on without the connection; its report is held and
+  comes when the device is back. `start_agent` with `device` runs the agent on one of them, when that device
   allows it; a refusal says the command its user runs there. Its folder (`cwd`) is a path on that device.
 - **Grok Bot** has no monitor and no idle hook. Keep one `wait_for_messages` call running (`timeoutMs` 300000,
   or the longest the client allows) and call it again as soon as it returns. That call is how messages reach

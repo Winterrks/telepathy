@@ -4,7 +4,7 @@ import { createRequire as __umCreateRequire } from 'node:module'; const require 
 import { spawn as spawn5 } from "node:child_process";
 import fs21 from "node:fs";
 import os10 from "node:os";
-import path22 from "node:path";
+import path23 from "node:path";
 
 // src/core/agents.ts
 var AGENT_IDS = [
@@ -2570,15 +2570,27 @@ function statusText(info, now = Date.now()) {
 import crypto4 from "node:crypto";
 import fs14 from "node:fs";
 import os7 from "node:os";
-import path15 from "node:path";
+import path16 from "node:path";
+
+// src/agent/held.ts
+import path14 from "node:path";
+var heldDir = (dir) => path14.join(dir, "held");
+var count = 0;
+function hold(dir, body, kind) {
+  ensureDir(heldDir(dir));
+  const name = `${String(Date.now()).padStart(14, "0")}-${String(++count).padStart(6, "0")}-${process.pid}.json`;
+  const file = path14.join(heldDir(dir), name);
+  writeJsonAtomic(file, { body, ...kind ? { kind } : {}, at: (/* @__PURE__ */ new Date()).toISOString() });
+  return file;
+}
 
 // src/agent/spec.ts
 import fs13 from "node:fs";
-import path14 from "node:path";
-var agentsDir = () => path14.join(stateDir(), "agents");
-var specFile = (dir) => path14.join(dir, "spec.json");
-var stateFile = (dir) => path14.join(dir, "state.json");
-var transcriptFile = (dir) => path14.join(dir, "transcript.md");
+import path15 from "node:path";
+var agentsDir = () => path15.join(stateDir(), "agents");
+var specFile = (dir) => path15.join(dir, "spec.json");
+var stateFile = (dir) => path15.join(dir, "state.json");
+var transcriptFile = (dir) => path15.join(dir, "transcript.md");
 var readSpec = (dir) => readJson(specFile(dir));
 var readState = (dir) => readJson(stateFile(dir));
 function hostAlive(state) {
@@ -2595,7 +2607,7 @@ function entriesUnder(root, include) {
     return [];
   }
   return names.flatMap((name) => {
-    const dir = path14.join(root, name);
+    const dir = path15.join(root, name);
     const state = readState(dir);
     if (include && !include(state)) return [];
     const spec = readSpec(dir);
@@ -2620,7 +2632,7 @@ var RATE_MAX_PER_RECIPIENT = 20;
 function socketWaitMs() {
   return envDurationMs("TELEPATHY_SOCKET_WAIT_MS", 1500);
 }
-var sentLogFile = (selfId) => path15.join(peerDir(selfId), "sent-log.json");
+var sentLogFile = (selfId) => path16.join(peerDir(selfId), "sent-log.json");
 function checkRate(selfId, toId, body) {
   const now = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now - e.at < RATE_WINDOW_MS);
@@ -2640,7 +2652,7 @@ function recordSent(selfId, toId, body) {
   log.push({ to: toId, hash: crypto4.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now });
   writeJsonAtomic(sentLogFile(selfId), log);
 }
-var stillPending = (peerId2, messageId) => fs14.existsSync(path15.join(inboxDir(peerId2), `${messageId}.json`));
+var stillPending = (peerId2, messageId) => fs14.existsSync(path16.join(inboxDir(peerId2), `${messageId}.json`));
 function bodyProblem(body) {
   if (!body.trim()) return "Message is empty.";
   if (body.length > MAX_MESSAGE_CHARS) {
@@ -2654,7 +2666,10 @@ async function sendMessage(self, to, body, extra = {}) {
     const problem = bodyProblem(body);
     if (problem) return { ok: false, error: problem };
     const remote = remoteTarget(to);
-    if (remote) return await sendRemote(self, remote, body, extra);
+    if (remote) {
+      const sent2 = await sendRemote(self, remote, body, extra);
+      return !sent2.ok && sent2.unreachable && !extra.kind ? holdForParent(self, remote, body) ?? sent2 : sent2;
+    }
     const sent = await deliverLocal(partyOf(self), to, body, self, extra);
     if (!sent.ok) {
       const stopped = stoppedChildNote(self.id, to);
@@ -2665,10 +2680,28 @@ async function sendMessage(self, to, body, extra = {}) {
     if (ownsClock) endToolCall();
   }
 }
+function holdForParent(self, target, body) {
+  const parent = hostedParent(self.id);
+  if (!parent) return void 0;
+  const entry = listAgents().find((e) => e.state?.peerId === self.id && e.state.status === "ready");
+  const remote = entry?.spec.remote;
+  if (!entry || !remote || findDevice(target.slug)?.id !== remote.device) return void 0;
+  const address = remoteTarget(parent)?.query ?? parent;
+  if (![remote.parentId, address, entry.spec.parent.name].some((name) => name.toLowerCase() === target.query.toLowerCase())) return void 0;
+  hold(entry.dir, body);
+  const recipient = { ...self, id: entry.spec.parent.id, agent: entry.spec.parent.agent, name: entry.spec.parent.name, address: parent };
+  return {
+    ok: true,
+    message: { id: newMessageId(), from: partyOf(self), to: partyOf(recipient), body, sentAt: (/* @__PURE__ */ new Date()).toISOString() },
+    recipient,
+    status: `Held: ${parent} can't be reached right now. telepathy delivers this message as soon as the connection is back, so don't send it again. Go on with your work.`,
+    delivery: { confirmed: false, attempts: [] }
+  };
+}
 async function deliverLocal(from, to, body, self, extra = {}) {
   const peers = listPeers().filter((p) => p.id !== self?.id);
   let resolved = resolvePeer(to, peers);
-  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs14.existsSync(path15.join(peerDir(to), "hosted.json")))) {
+  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs14.existsSync(path16.join(peerDir(to), "hosted.json")))) {
     return { ok: false, error: "The addressed ACP host is no longer available." };
   }
   if ("error" in resolved) {
@@ -2684,7 +2717,7 @@ async function deliverLocal(from, to, body, self, extra = {}) {
   if (limited) return { ok: false, error: limited };
   const senderId = self?.id ?? from.id;
   if (senderId && !extra.kind && hostedParent(senderId) === recipient.address) {
-    writeJsonAtomic(path15.join(peerDir(senderId), "parent-report.json"), { body, at: (/* @__PURE__ */ new Date()).toISOString() });
+    writeJsonAtomic(path16.join(peerDir(senderId), "parent-report.json"), { body, at: (/* @__PURE__ */ new Date()).toISOString() });
     const message2 = {
       id: newMessageId(),
       from,
@@ -2746,7 +2779,7 @@ async function deliverLocal(from, to, body, self, extra = {}) {
   };
 }
 async function routeDelivery(recipient, message) {
-  if (fs14.existsSync(path15.join(peerDir(recipient.id), "hosted.json"))) return routeInbox(recipient, message);
+  if (fs14.existsSync(path16.join(peerDir(recipient.id), "hosted.json"))) return routeInbox(recipient, message);
   if (recipient.agent === "codex") return routeCodex(recipient, message);
   return routeInbox(recipient, message);
 }
@@ -2799,7 +2832,7 @@ function steerLandMs() {
   return envDurationMs("TELEPATHY_CODEX_STEER_LAND_MS", 5e3);
 }
 async function steerCodexTurn(recipient, message) {
-  const home = recipient.codexHome || process.env.CODEX_HOME || path15.join(os7.homedir(), ".codex");
+  const home = recipient.codexHome || process.env.CODEX_HOME || path16.join(os7.homedir(), ".codex");
   const thread = recipient.sessionId;
   const turn = codexRunningTurn(home, thread);
   const landed = turn ? rolloutWatch(home, thread) : void 0;
@@ -2984,18 +3017,18 @@ function open(key, aad, sealed) {
 import crypto6 from "node:crypto";
 import fs15 from "node:fs";
 import os8 from "node:os";
-import path16 from "node:path";
-var bridgeDir = () => path16.join(stateDir(), "bridge");
-var deviceFile = () => path16.join(bridgeDir(), "device.json");
-var trustedFile = () => path16.join(bridgeDir(), "trusted.json");
-var remoteFile = () => path16.join(bridgeDir(), "remote.json");
-var daemonFile = () => path16.join(bridgeDir(), "daemon.json");
+import path17 from "node:path";
+var bridgeDir = () => path17.join(stateDir(), "bridge");
+var deviceFile = () => path17.join(bridgeDir(), "device.json");
+var trustedFile = () => path17.join(bridgeDir(), "trusted.json");
+var remoteFile = () => path17.join(bridgeDir(), "remote.json");
+var daemonFile = () => path17.join(bridgeDir(), "daemon.json");
 function bridgeAlive() {
   const record = readJson(daemonFile());
   if (typeof record?.pid !== "number") return false;
   return isSameProcess(record.pid, typeof record.procStart === "string" ? record.procStart : void 0);
 }
-var eventsFile = () => path16.join(bridgeDir(), "events.jsonl");
+var eventsFile = () => path17.join(bridgeDir(), "events.jsonl");
 function bridgePort() {
   const raw = Number(process.env.TELEPATHY_BRIDGE_PORT);
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : 47380;
@@ -3020,7 +3053,7 @@ function trustedDevices() {
   return readJson(trustedFile()) ?? {};
 }
 function writeSecret(file, value) {
-  ensureDir(path16.dirname(file));
+  ensureDir(path17.dirname(file));
   writeJsonAtomic(file, value);
   try {
     fs15.chmodSync(file, 384);
@@ -3056,32 +3089,32 @@ var preview = (body) => safeName(body, "", 160);
 
 // src/bridge/client.ts
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path23, from, to) => `req ${path23} ${from}->${to}`;
-var responseAad = (path23, from, to, nonce) => `res ${path23} ${from}->${to} ${nonce}`;
+var requestAad = (path24, from, to) => `req ${path24} ${from}->${to}`;
+var responseAad = (path24, from, to, nonce) => `res ${path24} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path23, body, timeoutMs, signal) {
+async function call(target, path24, body, timeoutMs, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path23, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path24, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path23);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path24);
   const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path23}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path24}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path23, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path24, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply.error) throw Object.assign(new Error(reply.error), reverse && reply.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path23, self.id, target.id, wire.sealed.n), reply.sealed);
+    return open(key, responseAad(path24, self.id, target.id, wire.sealed.n), reply.sealed);
   }
   return reply.body;
 }
@@ -3156,19 +3189,22 @@ async function sendRemote(self, target, body, extra = {}, opts = {}) {
     const known = knownDevices().map((d) => d.slug);
     return {
       ok: false,
+      unreachable: true,
       error: `No device named "${target.slug}" is reachable. ` + (known.length ? `Known devices: ${known.join(", ")}.` : "Run `telepathy bridge start` on both devices; devices of your own tailnet appear by themselves, others need `telepathy bridge pair`.")
     };
   }
-  if (!bridgeAlive()) return { ok: false, error: `Message failed: ${bridgeDownNote([device.slug])} Nothing was sent.` };
+  if (!bridgeAlive()) return { ok: false, unreachable: true, error: `Message failed: ${bridgeDownNote([device.slug])} Nothing was sent.` };
   if (!isOnline(device)) {
     return {
       ok: false,
+      unreachable: true,
       error: `Message failed: device ${device.slug} is offline (its telepathy bridge is not answering). Nothing was sent.`
     };
   }
   if (device.incompatible) {
     return {
       ok: false,
+      unreachable: true,
       error: `Message failed: device ${device.slug} runs telepathy ${device.version ?? "?"}, which can't talk to this one (${VERSION}). Nothing was sent. The older one updates by itself when its auto-update is on; \`telepathy update\` there updates now.`
     };
   }
@@ -3188,13 +3224,14 @@ async function sendRemote(self, target, body, extra = {}, opts = {}) {
   const from = partyOf(self);
   let reply;
   try {
-    reply = await call(device, "/v1/send", { from, to, body, budgetMs, ...extra }, budgetMs + marginMs());
+    reply = await call(device, "/v1/send", { from, to, body, budgetMs, ...extra, ...opts.once ? { once: opts.once } : {} }, budgetMs + marginMs());
   } catch (err) {
     const code = (err.cause ?? {}).code;
     const why = err.name === "TimeoutError" ? "it did not answer before the wait ended" : err.message;
     const error = code === UNREACHABLE ? `Message failed: device ${device.slug} is offline (${err.message}). Nothing was sent.` : ["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "EHOSTDOWN"].includes(code ?? "") ? `Message failed: device ${device.slug} is offline (its telepathy bridge refused the connection). Nothing was sent.` : `Message not confirmed: the bridge on device ${device.slug} failed (${why}). That device withdraws any copy it could not confirm, so a later turn there will not show it.`;
     logEvent({ dir: "out", device: device.slug, from: from.address, to: `${target.query}@${device.slug}`, ok: false, status: error, preview: preview(body) });
-    return { ok: false, error };
+    const cut = !!code || err.name === "TimeoutError";
+    return { ok: false, error, ...cut ? { unreachable: true } : {} };
   }
   const peers = reply.recipient ? [...unqualified, asPeer({ ...reply.recipient }, device, false)] : unqualified;
   const status = qualifyText(reply.ok ? reply.status ?? "Message delivered." : reply.error ?? "Message failed.", peers, device);
@@ -3292,10 +3329,10 @@ function formatPeerList(self, peers, remote = remoteListings()) {
 
 // src/headless/peer.ts
 import fs16 from "node:fs";
-import path17 from "node:path";
-var headlessDir = () => path17.join(stateDir(), "headless");
-var headlessRecordPath = (agent, slug) => path17.join(headlessDir(), `${agent}-${slug}.json`);
-var headlessLogPath = (agent, slug) => path17.join(headlessDir(), `${agent}-${slug}.log`);
+import path18 from "node:path";
+var headlessDir = () => path18.join(stateDir(), "headless");
+var headlessRecordPath = (agent, slug) => path18.join(headlessDir(), `${agent}-${slug}.json`);
+var headlessLogPath = (agent, slug) => path18.join(headlessDir(), `${agent}-${slug}.log`);
 function readHeadlessRecord(agent, slug) {
   return readJson(headlessRecordPath(agent, slug));
 }
@@ -3303,7 +3340,7 @@ function writeHeadlessRecord(record) {
   writeJsonAtomic(headlessRecordPath(record.agent, record.slug), record);
 }
 function writeHosted(peerId2, parent) {
-  writeJsonAtomic(path17.join(peerDir(peerId2), "hosted.json"), {
+  writeJsonAtomic(path18.join(peerDir(peerId2), "hosted.json"), {
     pid: process.pid,
     procStart: procStart(process.pid),
     ...parent ? { parent } : {}
@@ -3311,7 +3348,7 @@ function writeHosted(peerId2, parent) {
 }
 function clearHosted(peerId2) {
   try {
-    fs16.rmSync(path17.join(peerDir(peerId2), "hosted.json"), { force: true });
+    fs16.rmSync(path18.join(peerDir(peerId2), "hosted.json"), { force: true });
   } catch {
   }
 }
@@ -3329,9 +3366,9 @@ function registerHostedPeer(agent, cwd, name) {
 
 // src/grokbot/config.ts
 import fs17 from "node:fs";
-import path18 from "node:path";
-var grokbotDir = () => path18.join(stateDir(), "grokbot");
-var configPath = (slug) => path18.join(grokbotDir(), `${slug}.json`);
+import path19 from "node:path";
+var grokbotDir = () => path19.join(stateDir(), "grokbot");
+var configPath = (slug) => path19.join(grokbotDir(), `${slug}.json`);
 function urlProblem(raw) {
   let url;
   try {
@@ -3393,7 +3430,7 @@ function looseConfigs() {
   return names.filter((name) => {
     if (!name.endsWith(".json")) return false;
     try {
-      return (fs17.statSync(path18.join(grokbotDir(), name)).mode & 63) !== 0;
+      return (fs17.statSync(path19.join(grokbotDir(), name)).mode & 63) !== 0;
     } catch {
       return false;
     }
@@ -3403,7 +3440,7 @@ function looseConfigs() {
 // src/grokbot/host.ts
 import fs20 from "node:fs";
 import os9 from "node:os";
-import path21 from "node:path";
+import path22 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/cli/harnesses.ts
@@ -3590,12 +3627,12 @@ function onPath(cmd, env = process.env) {
 // src/web/runtime.ts
 import crypto7 from "node:crypto";
 import fs19 from "node:fs";
-import path20 from "node:path";
+import path21 from "node:path";
 
 // src/web/launch.ts
 import { spawn as spawn4 } from "node:child_process";
 import fs18 from "node:fs";
-import path19 from "node:path";
+import path20 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/mcp-env.ts
@@ -3654,9 +3691,9 @@ function mcpChildEnv(env) {
 }
 
 // src/web/launch.ts
-var webDir = () => path19.join(stateDir(), "web");
-var webFile = () => path19.join(webDir(), "server.json");
-var pauseFile = () => path19.join(webDir(), "paused.json");
+var webDir = () => path20.join(stateDir(), "web");
+var webFile = () => path20.join(webDir(), "server.json");
+var pauseFile = () => path20.join(webDir(), "paused.json");
 var webPaused = () => fs18.existsSync(pauseFile());
 var origin = (host) => `http://127.0.0.1:${host.port}`;
 var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -3669,15 +3706,15 @@ function needsRefresh(host, automatic) {
   return !automatic && !!host.tracksOwners && VERSION !== "0.0.0-dev" && (!host.version || isNewer(VERSION, host.version));
 }
 function serverArgs() {
-  const here = path19.dirname(fileURLToPath(import.meta.url));
-  for (const file of [path19.join(here, "web.mjs"), path19.join(here, "main.ts")]) {
+  const here = path20.dirname(fileURLToPath(import.meta.url));
+  for (const file of [path20.join(here, "web.mjs"), path20.join(here, "main.ts")]) {
     if (fs18.existsSync(file)) return [file];
   }
-  return [path19.resolve(process.argv[1]), "web-host"];
+  return [path20.resolve(process.argv[1]), "web-host"];
 }
 async function ensureWeb(automatic = false) {
   if (!automatic && webPaused()) fs18.rmSync(pauseFile(), { force: true });
-  const lock = path19.join(ensureDir(webDir()), "launch");
+  const lock = path20.join(ensureDir(webDir()), "launch");
   const deadline = Date.now() + 1e4;
   do {
     if (automatic && webPaused()) return;
@@ -3698,7 +3735,7 @@ async function ensureWeb(automatic = false) {
       const other = running();
       if (other && !needsRefresh(other, automatic)) return other;
       const node = process.versions.bun ? "node" : process.execPath;
-      const home = path19.resolve(stateDir());
+      const home = path20.resolve(stateDir());
       const env = mcpChildEnv(withoutSessionMarkers(process.env));
       env.TELEPATHY_HOME = home;
       delete env.TELEPATHY_WEB_UPGRADE_PID;
@@ -3734,7 +3771,7 @@ async function ensureWeb(automatic = false) {
 }
 
 // src/web/runtime.ts
-var ownerDir = () => path20.join(webDir(), "owners");
+var ownerDir = () => path21.join(webDir(), "owners");
 function automaticWebEnabled() {
   return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
 }
@@ -3743,7 +3780,7 @@ function keepWebRunning() {
   if (!automaticWebEnabled()) return () => {
   };
   if (!registration) {
-    const file = path20.join(ownerDir(), `${process.pid}-${crypto7.randomUUID()}.json`);
+    const file = path21.join(ownerDir(), `${process.pid}-${crypto7.randomUUID()}.json`);
     const owner = { pid: process.pid, start: procStart(process.pid) };
     let launching = false;
     let knownPid;
@@ -3841,15 +3878,15 @@ async function postContext(config, context) {
 }
 var scrub2 = (text, key) => (key.length >= 4 ? text.split(key).join("[key]") : text).slice(0, 300);
 function grokbotArgv() {
-  const here = path21.dirname(fileURLToPath2(import.meta.url));
-  for (const file of [path21.join(here, "grokbot.mjs"), path21.join(here, "..", "grokbot-main.ts")]) {
+  const here = path22.dirname(fileURLToPath2(import.meta.url));
+  for (const file of [path22.join(here, "grokbot.mjs"), path22.join(here, "..", "grokbot-main.ts")]) {
     if (fs20.existsSync(file)) return [process.execPath, ...process.execArgv, file];
   }
   return [process.execPath, ...process.execArgv, process.argv[1] ?? "", "grokbot"];
 }
 var shellQuote = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
 function takeLock(slug) {
-  const file = path21.join(ensureDir(grokbotDir()), `${slug}.lock`);
+  const file = path22.join(ensureDir(grokbotDir()), `${slug}.lock`);
   for (let tries = 0; tries < 2; tries++) {
     try {
       fs20.writeFileSync(file, JSON.stringify({ pid: process.pid, procStart: procStart(process.pid) }), { flag: "wx", mode: 384 });
@@ -3891,7 +3928,7 @@ function contextFor(config, messages, cli = cliCommand()) {
   return [note, ...turns].join("\n\n");
 }
 function appendTranscript(peerId2, text) {
-  const file = path21.join(ensureDir(peerDir(peerId2)), "delivery-transcript.jsonl");
+  const file = path22.join(ensureDir(peerDir(peerId2)), "delivery-transcript.jsonl");
   fs20.appendFileSync(file, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), text }) + "\n");
 }
 async function runGrokbotHost(slug) {
@@ -3909,7 +3946,7 @@ async function runGrokbotHost(slug) {
     return 1;
   }
   const logFile = headlessLogPath("grok", slug);
-  ensureDir(path21.dirname(logFile));
+  ensureDir(path22.dirname(logFile));
   const log = (line) => {
     try {
       fs20.appendFileSync(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -3947,7 +3984,7 @@ async function runGrokbotHost(slug) {
         stop();
         return;
       }
-      const pendingFile = (msg) => path21.join(inboxDir(hosted.peerId), `${msg.id}.json`);
+      const pendingFile = (msg) => path22.join(inboxDir(hosted.peerId), `${msg.id}.json`);
       const waiting = pendingMessages(hosted.peerId).filter((msg) => !done.has(msg.id) && fs20.existsSync(pendingFile(msg)));
       if (!waiting.length) return;
       const times = waiting.map((msg) => Date.parse(msg.sentAt)).filter(Number.isFinite);
@@ -3974,7 +4011,7 @@ async function runGrokbotHost(slug) {
       failures = 0;
       for (const msg of live) {
         done.add(msg.id);
-        if (fs20.existsSync(path21.join(withdrawnDir(hosted.peerId), `${msg.id}.json`))) continue;
+        if (fs20.existsSync(path22.join(withdrawnDir(hosted.peerId), `${msg.id}.json`))) continue;
         appendTranscript(hosted.peerId, formatAsUserTurn(msg));
         if (fs20.existsSync(pendingFile(msg))) archiveSettled(hosted.peerId, msg.id);
       }
@@ -4072,7 +4109,7 @@ async function startHost(slug) {
   const pid = hostRunning(slug);
   if (pid) return { ok: true, text: `grok:${slug} is already running (pid ${pid}).` };
   const logFile = headlessLogPath("grok", slug);
-  fs21.mkdirSync(path22.dirname(logFile), { recursive: true, mode: 448 });
+  fs21.mkdirSync(path23.dirname(logFile), { recursive: true, mode: 448 });
   const out = fs21.openSync(logFile, "a", 384);
   const [cmd, ...args] = grokbotArgv();
   const home = os10.homedir();

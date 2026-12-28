@@ -1,3 +1,4 @@
+import { CODEX_FAILURES, sessionFailure } from './failure.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -576,7 +577,7 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession | 
     }
     const initialized = await rpc.request('initialize', {
       protocolVersion: 1,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(options.agent === 'codex' ? CODEX_FAILURES : {}) },
       clientInfo: { name: 'telepathy', version: VERSION },
     });
     if (failure !== undefined) throw new Error(authMessage(options.bin, stderrTail));
@@ -781,7 +782,10 @@ export async function startAcpSession(options: AcpLaunch): Promise<AcpSession | 
               }
               noteStart();
               const outcome = (await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })) as { stopReason?: unknown } | undefined;
-              turnResult = { stopReason: typeof outcome?.stopReason === 'string' ? outcome.stopReason : undefined };
+              const failed = sessionFailure(outcome);
+              turnResult = failed?.severity === 'error'
+                ? { error: failed.text }
+                : { stopReason: typeof outcome?.stopReason === 'string' ? outcome.stopReason : undefined };
               if (recalled()) {
                 cancel();
                 finish(false);

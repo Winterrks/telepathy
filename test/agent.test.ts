@@ -9,7 +9,8 @@ import { autoMode, cheapestModel, readOnlyMode, pickModel } from '../src/agent/c
 import { allowedBy, requestInfo, simpleCommands, suggestPrefixes } from '../src/agent/policy.ts';
 import { parseVerdict } from '../src/agent/reviewer.ts';
 import { explainStartError } from '../src/agent/host.ts';
-import { limitNotice } from '../src/agent/task.ts';
+import { harnessNotice, limitNotice } from '../src/agent/task.ts';
+import { rpcErrorText, sessionFailure } from '../src/acp/failure.ts';
 import { sendMessage } from '../src/core/deliver.ts';
 import { claimSessionOwner, isDeliveryOwner, isPeerAlive, readPeer, sessionOwners } from '../src/core/peers.ts';
 import { connectServer, fakeAgent, killAndWait, makeSandbox, ROOT, runHook, type Sandbox, toolText, waitFor } from './helpers.ts';
@@ -116,6 +117,26 @@ describe('reports that are not the agent\'s work', () => {
     for (const text of ['', 'Done. I fixed the usage limit check in billing.ts.', `Upgrade your plan to continue ${'x'.repeat(400)}`]) {
       assert.equal(limitNotice(text), false, text);
     }
+  });
+
+  test("Antigravity's own error, sent as the last piece of a turn that ends normally, is a failed turn in its own words", () => {
+    const network = '⚠ There was a network issue connecting to the server, please try again.';
+    assert.equal(harnessNotice('antigravity', network, `\n${network}\n`), network);
+    assert.equal(harnessNotice('antigravity', `Checking the logs.\n${network}`, network), network);
+    assert.equal(harnessNotice('antigravity', 'Done.\n⚠ Two tests still fail.', ' still fail.'), undefined);
+    assert.equal(harnessNotice('codex', '⚠ Two tests still fail.', '⚠ Two tests still fail.'), undefined);
+    assert.equal(harnessNotice('codex', 'You’ve hit your usage limit. Try again at 8:58 PM.', ''), 'You’ve hit your usage limit. Try again at 8:58 PM.');
+  });
+
+  test("a harness's error is passed on in its own words", () => {
+    assert.equal(rpcErrorText({ message: 'Internal error: getaddrinfo ENOTFOUND opencode.ai' }), 'Internal error: getaddrinfo ENOTFOUND opencode.ai');
+    assert.equal(rpcErrorText({ message: 'Internal error', data: { message: 'You’ve hit your usage limit.' } }), 'You’ve hit your usage limit.');
+    assert.equal(rpcErrorText({ message: 'Internal error', data: { details: 'socket hang up' } }), 'socket hang up');
+    assert.equal(rpcErrorText({ message: 'Internal error' }), 'Internal error');
+    const answer = (severity: string) => ({ stopReason: 'end_turn', _meta: { jetbrains: { air: { version: 1, sessionFailure: { severity, title: 'stream disconnected' } } } } });
+    assert.deepEqual(sessionFailure(answer('error')), { severity: 'error', text: 'stream disconnected' });
+    assert.equal(sessionFailure(answer('warning'))?.severity, 'warning');
+    assert.equal(sessionFailure({ stopReason: 'end_turn' }), undefined);
   });
 
   test('a Codex config the adapter cannot read says why', () => {

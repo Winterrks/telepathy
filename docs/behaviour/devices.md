@@ -23,7 +23,8 @@ telepathy bridge watch                # live view: devices, their sessions, and 
 - **Delivery:** the sender's bridge call carries its deadline. The other device delivers the message the same way a
   local send does and answers only once that transcript shows `telepathy-id:<message id>`, inside the sender's 110
   seconds. A device whose bridge is down fails at once, and nothing is queued. A copy that could not be confirmed is
-  withdrawn on that device.
+  withdrawn on that device. The one exception is what an agent has for the session that started it from another
+  device: it is held until the devices reach each other ([On another device](subagents.md#on-another-device)).
 - **Where it listens:** port 47380 (`TELEPATHY_BRIDGE_PORT`, the same on every device) on loopback, this device's
   Tailscale address, and its private LAN addresses, never on every interface. `telepathy bridge start --no-lan` or
   `--no-tailscale` turns one off. macOS may ask once whether Node may accept incoming connections.

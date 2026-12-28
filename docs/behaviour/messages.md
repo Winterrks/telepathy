@@ -6,7 +6,9 @@ When a send counts as delivered, what the receiving agent sees, and the notes an
 
 A send succeeds only when the recipient's transcript contains `telepathy-id:<message id>`. The sender stops waiting
 at 100s and checks once more during a 10s grace, so a miss fails at 110s. An offline receiver fails immediately.
-Nothing is left queued for a later process. A failed send is withdrawn, so a later turn does not show it.
+Nothing is left queued for a later process. A failed send is withdrawn, so a later turn does not show it. Only an
+agent's messages to the session that started it from another device are held while that device can't be reached
+([On another device](subagents.md#on-another-device)).
 
 How each agent receives is in [Agents](agents/README.md#supported-agents). A send to another device follows the same
 rule there ([Devices](devices.md)); a hosted session's rules are in

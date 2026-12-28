@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { type ChildProcess } from 'node:child_process';
+import { type ChildProcess, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -217,6 +217,96 @@ describe('start_agent on another device', () => {
       const answer = fs.readdirSync(path.join(beta.sb.home, 'agents', 'kimi-remote-tidy', 'permissions')).find((f) => f.endsWith('.answer.json'));
       assert.equal(JSON.parse(fs.readFileSync(path.join(beta.sb.home, 'agents', 'kimi-remote-tidy', 'permissions', answer!), 'utf8')).allow, true);
       await session.call('stop_agent', { name: 'kimi:remote-tidy@beta' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  const transcript = (slug: string) => fs.readFileSync(path.join(beta.sb.home, 'agents', slug, 'transcript.md'), 'utf8');
+  const down = async (d: Device) => {
+    await killAndWait(d.daemon as ChildProcess & { pid: number });
+  };
+  const seesAlpha = () => (remoteState(beta).devices.some((d) => d.slug === 'alpha' && Date.now() - Date.parse(d.lastSeen) < 2000) ? true : undefined);
+
+  test('the device here goes out of reach: the agent there goes on, and its report comes once, when the connection is back', async () => {
+    const client = await connectServer(alpha.sb, 'claude', boss.pid, ROOT, undefined, env());
+    try {
+      const started = toolText(await client.callTool({ name: 'start_agent', arguments: { harness: 'opencode', description: 'Cut off', prompt: 'hold:2500', device: 'beta' } }));
+      assert.match(started, /^Started opencode:cut-off@beta /);
+      await down(alpha);
+      await waitFor(() => (/> Held for claude:[^ ]+@alpha until the connection is back/.test(transcript('opencode-cut-off')) ? true : undefined), 20_000);
+      await waitFor(() => (/@alpha can't be reached \(/.test(transcript('opencode-cut-off')) ? true : undefined), 20_000);
+      // Longer than a session that ended is waited for (TELEPATHY_AGENT_ORPHAN_MS).
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      assert.equal(state('opencode-cut-off').status, 'ready');
+      const mine = () => messages().filter((m) => m.from?.address === 'opencode:cut-off@beta');
+      assert.deepEqual(mine(), []);
+
+      await startDaemon(alpha);
+      await waitFor(() => (mine().length ? true : undefined), 20_000);
+      await waitFor(() => (/> Delivered to claude:[^ ]+@alpha, held since /.test(transcript('opencode-cut-off')) ? true : undefined), 20_000);
+      assert.equal(mine().length, 1);
+      assert.equal(mine()[0].kind, 'agent-result');
+      assert.match(mine()[0].body, /^Final report 1: all 12 auth tests pass\.$/);
+      await client.callTool({ name: 'stop_agent', arguments: { name: 'opencode:cut-off@beta' } });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('a message an agent there sends its parent while the device here is out of reach is held and delivered', async () => {
+    const client = await connectServer(alpha.sb, 'claude', boss.pid, ROOT, undefined, env());
+    try {
+      await client.callTool({ name: 'start_agent', arguments: { harness: 'opencode', description: 'Chatty', prompt: 'x', device: 'beta' } });
+      const { peerId } = state('opencode-chatty');
+      await waitFor(() => messages().find((m) => m.from?.address === 'opencode:chatty@beta' && m.kind === 'agent-result'), 20_000);
+      await down(alpha);
+      await waitFor(() => (/@alpha can't be reached \(/.test(transcript('opencode-chatty')) ? true : undefined), 20_000);
+      const parent = JSON.parse(fs.readFileSync(path.join(beta.sb.home, 'agents', 'opencode-chatty', 'spec.json'), 'utf8')).parent.address;
+      const sent = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        const { sendMessage } = await import(${JSON.stringify(path.join(ROOT, 'src/core/deliver.ts'))});
+        const { readPeer } = await import(${JSON.stringify(path.join(ROOT, 'src/core/peers.ts'))});
+        console.log(JSON.stringify([await sendMessage(readPeer(${JSON.stringify(peerId)}), ${JSON.stringify(parent)}, 'Halfway there.'),
+          await sendMessage(readPeer(${JSON.stringify(peerId)}), 'claude:someone-else@alpha', 'Hello.')]));`], { env: beta.env, encoding: 'utf8' });
+      const [held, other] = JSON.parse(sent.stdout || JSON.stringify([sent.stderr]));
+      assert.equal(held.ok, true, JSON.stringify(held));
+      assert.match(held.status, /^Held: claude:[^ ]+@alpha can't be reached right now\. /);
+      assert.equal(other.ok, false, 'only the session that started it is held for');
+      await startDaemon(alpha);
+      const got = await waitFor(() => messages().find((m) => m.body === 'Halfway there.'), 20_000);
+      assert.equal(got.from.address, 'opencode:chatty@beta');
+      await client.callTool({ name: 'stop_agent', arguments: { name: 'opencode:chatty@beta' } });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('as an MCP task: a lost connection does not end it, and the report is its result when the connection is back', async () => {
+    const session = claudeConnection(env());
+    try {
+      await session.request('server/discover');
+      const id = 'opencode:lost-task@beta';
+      const started = await session.call('start_agent', { harness: 'opencode', description: 'Lost task', prompt: 'hold:4000', device: 'beta' });
+      assert.equal(started.result?.taskId, id);
+      const get = async () => (await session.request('tasks/get', { taskId: id })).result as { status: string; statusMessage: string } | undefined;
+      await waitFor(() => (state('opencode-lost-task')?.working ? true : undefined), 20_000);
+      await down(beta);
+      let seen: { status: string; statusMessage: string } | undefined;
+      for (let i = 0; i < 60 && !/can't be reached since/.test(seen?.statusMessage ?? ''); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        seen = await get();
+      }
+      assert.equal(seen?.status, 'working');
+      assert.match(seen!.statusMessage, /^opencode:lost-task@beta can't be reached since .+ It goes on there, and its report comes when the connection is back\.$/);
+      await waitFor(() => (/— turn ended: end_turn/.test(transcript('opencode-lost-task')) ? true : undefined), 20_000);
+
+      await startDaemon(beta);
+      await waitFor(seesAlpha, 20_000);
+      const done = await session.settle(id);
+      assert.equal(done.status, 'completed', JSON.stringify(done));
+      assert.match(done.result.content[0].text, /^Final report 1: /);
+      assert.deepEqual(messages().filter((m) => m.from?.address === id), [], 'the report went to the task');
+      await session.call('stop_agent', { name: id });
     } finally {
       await session.close();
     }

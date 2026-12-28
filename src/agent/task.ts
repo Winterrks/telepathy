@@ -62,9 +62,11 @@ export function harnessAgentType(type: unknown, cwd?: string): { harness: Agent;
 }
 
 export interface TaskEvent {
+  /** Its file, which tells a device that polls for events one from the next. */
+  id?: string;
   kind: 'result' | 'permission';
   body: string;
-  /** True when the turn failed with an error and produced no final message. */
+  /** The turn failed: `body` is what the harness said about it. */
   failed?: boolean;
   /** The permission request's id. */
   request?: string;
@@ -119,7 +121,7 @@ export function claimEvent(dir: string): TaskEvent | undefined {
       continue; // the host took it back
     }
     const event = readJson<TaskEvent>(to);
-    if (event) return event;
+    if (event) return { ...event, id: name };
   }
   return undefined;
 }
@@ -189,14 +191,41 @@ export function forgetLostTasks(dir: string): void {
   for (const marker of markers(dir)) if (!marker.live) fs.rmSync(marker.file, { force: true });
 }
 
+const handedFile = (dir: string, taskId: string) =>
+  path.join(taskDir(dir), `handed-${crypto.createHash('sha256').update(taskId).digest('hex').slice(0, 16)}.json`);
+
 /**
- * A final message that is the harness's own refusal, not the agent's work: Cursor ends a turn normally with just
- * "Upgrade your plan to continue". Only a short message that is nothing but such a notice counts.
+ * The next event for a task another device follows. The answer that carries it can be lost with the connection, so
+ * it is given again until a poll names it in `ack`.
  */
+export function handEvent(dir: string, taskId: string, ack: string): TaskEvent | undefined {
+  const file = handedFile(dir, taskId);
+  const handed = readJson<TaskEvent>(file);
+  if (handed && handed.id !== ack) return handed;
+  const event = claimEvent(dir);
+  if (event) writeJsonAtomic(file, event);
+  else if (handed) fs.rmSync(file, { force: true });
+  return event;
+}
+
+export const forgetHanded = (dir: string, taskId: string) => fs.rmSync(handedFile(dir, taskId), { force: true });
+
+/**
+ * The words of a harness that ended a turn normally although it failed, or undefined when the turn's final message
+ * is the agent's work. Antigravity sends its own errors (no network, no quota left) as one last piece of text
+ * that starts with "⚠ "; Cursor ends a turn with just "Upgrade your plan to continue".
+ */
+export function harnessNotice(harness: Agent, final: string, lastPiece: string): string | undefined {
+  const piece = lastPiece.trim();
+  if (harness === 'antigravity' && /^⚠ \S[^\n]*$/.test(piece)) return piece;
+  return limitNotice(final) ? final.trim() : undefined;
+}
+
+/** A plan or usage limit. Only a short message that is nothing but such a notice counts. */
 export function limitNotice(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 300) return false;
-  return /^(?:upgrade your plan to continue|you(?:'ve| have) (?:hit|reached) your (?:usage )?limit|(?:free )?usage limit (?:reached|exceeded)|rate limit exceeded|out of credits|insufficient credits|(?:this request )?would exceed your available credits)\b/i.test(t);
+  return /^(?:upgrade your plan to continue|you(?:['’]ve| have) (?:hit|reached) your (?:usage )?limit|(?:free )?usage limit (?:reached|exceeded)|rate limit exceeded|out of credits|insufficient credits|(?:this request )?would exceed your available credits)\b/i.test(t);
 }
 
 /** A reply to a permission request, as a user would put it: allow or deny. */

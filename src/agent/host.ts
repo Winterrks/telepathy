@@ -1,12 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sessionFailure } from '../acp/failure.ts';
 import { startAcpSession, type AcpSession } from '../acp/host.ts';
 import { acpArgs, harnessByAgent, resolvedAcpBin } from '../cli/harnesses.ts';
 import { launchEnv, pluginInstalled } from '../cli/launch.ts';
 import { type Agent, agentLabel, SESSION_MARKERS } from '../core/agents.ts';
 import { deliverLocal } from '../core/deliver.ts';
 import { sendRemote } from '../bridge/remote.ts';
+import { agentsAllowed } from '../bridge/agents.ts';
 import { isOnline, knownDevices } from '../bridge/state.ts';
 import { formatAsUserTurn, type Message, newMessageId, type Party, pendingMessages } from '../core/messages.ts';
 import { ensureDir, envDurationMs, peerDir, readJson, writeJsonAtomic } from '../core/paths.ts';
@@ -21,7 +23,8 @@ import { serveControls } from '../acp/controls.ts';
 import { allowedBy, readPolicy, requestInfo, suggestPrefixes } from './policy.ts';
 import { actsLater, restAfterMs, type RestingSession, restingSession, StandingProcesses } from './rest.ts';
 import { createReviewer, type Reviewer } from './reviewer.ts';
-import { forgetLostTasks, limitNotice, offerEvent, takeBack, type TaskEvent, taskFollow, taskPickupMs } from './task.ts';
+import { dropHeld, heldItems, hold, readHeld } from './held.ts';
+import { forgetLostTasks, harnessNotice, offerEvent, takeBack, type TaskEvent, taskFollow, taskPickupMs } from './task.ts';
 import {
   type AgentSpec,
   type AgentState,
@@ -50,10 +53,10 @@ const span = (ms: number) => {
 
 const now = () => new Date().toLocaleTimeString();
 
-/** How long an agent whose parent is on another device waits for that device to be reachable again. */
-const unreachableMs = () => envDurationMs('TELEPATHY_AGENT_UNREACHABLE_MS', 10 * 60_000);
-
-/** True while the parent session runs, false once it is gone, undefined when its device can't be reached to tell. */
+/**
+ * True while the parent session runs, false once it is gone, undefined when its device can't be reached to tell.
+ * A device that may no longer start agents here is not waited for: nothing could take the agent up again.
+ */
 function parentPresent(spec: AgentSpec): boolean | undefined {
   if (!spec.remote) {
     if (isPeerAlive(readPeer(spec.parent.id))) return true;
@@ -63,7 +66,7 @@ function parentPresent(spec: AgentSpec): boolean | undefined {
   }
   const { device: id, parentId } = spec.remote;
   const device = knownDevices().find((d) => d.id === id);
-  if (!device || !isOnline(device)) return undefined;
+  if (!device || !isOnline(device)) return Object.hasOwn(agentsAllowed(), id) ? undefined : false;
   return device.peers.some((peer) => peer.id === parentId);
 }
 
@@ -118,6 +121,8 @@ export async function runAgent(dir: string): Promise<number> {
   // The last unbroken run of agent text in a turn is its final message. A tool call or a thought ends a run.
   let segment = '';
   let segmentOpen = false;
+  /** The last piece of text it sent, as the harness sent it. */
+  let lastPiece = '';
   /** When it last did anything, and what decides whether its harness may rest (src/agent/rest.ts). */
   let lastActive = Date.now();
   let hadTurn = false;
@@ -148,7 +153,13 @@ export async function runAgent(dir: string): Promise<number> {
         write(`\n\n## ${label} · ${now()}\n\n`);
       }
       segment += text;
+      lastPiece = text;
       write(text);
+      return;
+    }
+    if (update.sessionUpdate === 'session_info_update') {
+      const said = sessionFailure(update);
+      if (said) write(`\n\n> ${label}: ${said.text}\n`);
       return;
     }
     if (update.sessionUpdate === 'tool_call') {
@@ -171,15 +182,20 @@ export async function runAgent(dir: string): Promise<number> {
   let stopping = false;
   /** Asked to stop (stop_agent, TaskStop, the session ending): the turn that ends now has nothing to report. */
   let stopRequested = false;
+  /** The parent is on another device that can't be reached now. Read at most once a second. */
+  const away = () => {
+    if (spec.remote && Date.now() - awayRead >= 1000) {
+      awayRead = Date.now();
+      isAway = parentPresent(spec) === undefined;
+    }
+    return isAway;
+  };
+  let awayRead = 0;
+  let isAway = false;
+
   const deliver = async (from: Party, body: string, kind: Message['kind']) => {
     try {
-      // A parent on another device: the message goes to that device's bridge, which delivers it there.
-      const sender = spec.remote && peerId ? readPeer(peerId) : undefined;
-      const result = spec.remote
-        ? sender
-          ? await sendRemote(sender, { slug: spec.remote.device, query: spec.remote.parentId }, body, { kind, transcript }, { rate: false })
-          : { ok: false as const, error: 'this agent has no session record' }
-        : await deliverLocal(from, spec.parent.id, body, undefined, { kind, transcript });
+      const result = await deliverLocal(from, spec.parent.id, body, undefined, { kind, transcript });
       if (!result.ok) write(`\n\n> Not delivered to ${spec.parent.address}: ${result.error}\n`);
       return result.ok;
     } catch (err) {
@@ -195,6 +211,7 @@ export async function runAgent(dir: string): Promise<number> {
   const tellParent = (body: string, kind: Message['kind']) => {
     const from = self;
     if (!from) return Promise.resolve(false);
+    if (spec.remote) return tellElsewhere(body, kind);
     const sent = (pushes = pushes.then(() => deliver(from, body, kind)));
     if (kind === 'agent-result') {
       void (sent as Promise<boolean>).then(async (ok) => {
@@ -207,6 +224,91 @@ export async function runAgent(dir: string): Promise<number> {
       });
     }
     return sent as Promise<boolean>;
+  };
+
+  /**
+   * A parent on another device: everything for it goes through the held queue (src/agent/held.ts), in order, to that
+   * device's bridge. While the device can't be reached, it waits there, however long that takes. Resolves true once
+   * delivered, false when that device answered that it can't be.
+   */
+  const tellElsewhere = (body: string, kind: Message['kind']) =>
+    new Promise<boolean>((resolve) => {
+      waiting.set(hold(dir, body, kind), resolve);
+      void sendHeld();
+    });
+  const waiting = new Map<string, (delivered: boolean) => void>();
+  const refusals = new Map<string, { times: number; next: number }>();
+  let sending: Promise<void> | undefined;
+  let sendAgain = false;
+  let holding = false;
+  let queueClosed = false;
+  /** The item on its way now: only its answer says whether it arrived. */
+  let inFlight: string | undefined;
+  const settleHeld = (file: string, delivered: boolean) => {
+    dropHeld(file);
+    refusals.delete(file);
+    waiting.get(file)?.(delivered);
+    waiting.delete(file);
+  };
+  const sendHeld = (): Promise<void> => {
+    sendAgain = true;
+    return (sending ??= (async () => {
+      while (sendAgain && !queueClosed) {
+        sendAgain = false;
+        for (const file of heldItems(dir)) {
+          if (queueClosed) return;
+          const item = readHeld(file);
+          if (!item) {
+            settleHeld(file, false);
+            continue;
+          }
+          const refused = refusals.get(file);
+          if (refused && Date.now() < refused.next) continue;
+          const sender = peerId ? readPeer(peerId) : undefined;
+          inFlight = file;
+          const result: { ok: true } | { ok: false; error: string; unreachable?: true } = away()
+            ? { ok: false, error: `${spec.parent.address} can't be reached`, unreachable: true }
+            : sender
+              ? await sendRemote(
+                  sender,
+                  { slug: spec.remote!.device, query: spec.remote!.parentId },
+                  item.body,
+                  item.kind ? { kind: item.kind, transcript } : {},
+                  { rate: false, once: `${peerId} ${spec.createdAt} ${path.basename(file)}` },
+                ).catch((err: Error) => ({ ok: false as const, error: err.message }))
+              : { ok: false, error: 'this agent has no session record' };
+          inFlight = undefined;
+          if (result.ok) {
+            if (holding) write(`\n\n> Delivered to ${spec.parent.address}, held since ${new Date(item.at).toLocaleTimeString()} (${now()}).\n`);
+            settleHeld(file, true);
+            continue;
+          }
+          if (result.unreachable) {
+            if (!holding) write(`\n\n> Held for ${spec.parent.address} until the connection is back: ${result.error}\n`);
+            holding = true;
+            return;
+          }
+          write(`\n\n> Not delivered to ${spec.parent.address}: ${result.error}\n`);
+          const times = (refused?.times ?? 0) + 1;
+          // A permission request nobody got is denied at once. Anything else is tried again a few times.
+          if (item.kind === 'permission' || times > RESULT_RETRIES) settleHeld(file, false);
+          else refusals.set(file, { times, next: Date.now() + resultRetryMs() });
+        }
+        holding = false;
+      }
+    })().finally(() => {
+      sending = undefined;
+    }));
+  };
+  /** The agent ends: nobody waits for a delivery any more. What was not delivered is in the transcript. */
+  const closeQueue = () => {
+    queueClosed = true;
+    for (const file of heldItems(dir)) {
+      if (file === inFlight) continue;
+      const item = readHeld(file);
+      if (item) write(`\n\n> Never delivered to ${spec.parent.address}:\n\n${item.body}\n`);
+      settleHeld(file, false);
+    }
   };
 
   const takeHeldReport = (): string | undefined => {
@@ -226,26 +328,24 @@ export async function runAgent(dir: string): Promise<number> {
     const rawFinal = segment.trim();
     const held = takeHeldReport();
     const final = !held ? rawFinal : !rawFinal ? held : rawFinal.includes(held) ? rawFinal : `${held}\n\n${rawFinal}`;
+    const notice = result.error ? undefined : harnessNotice(spec.harness, rawFinal, lastPiece);
     segment = '';
     segmentOpen = false;
+    lastPiece = '';
     write(`\n\n— turn ended${result.error ? `: ${result.error}` : result.stopReason ? `: ${result.stopReason}` : ''}\n`);
-    const refused = !result.error && limitNotice(final);
-    const why = result.error
-      ? `The turn failed: ${result.error}.`
-      : refused
-        ? `The turn failed: that message is ${agentLabel(spec.harness)}'s own (a plan or usage limit), not the agent's work.`
-        : result.stopReason && result.stopReason !== 'end_turn'
-        ? `The turn stopped: ${result.stopReason}.`
-        : '';
-    const body = [final || '(The turn ended without a final message.)', why].filter(Boolean).join('\n\n');
-    // A turn that errored failed, whatever text came before the error.
-    const failed = !!result.error || refused;
+    // A turn that failed has no report: the harness's own words take its place, as they are. "Internal error" alone
+    // says nothing, and Cursor writes what happened as text just before it.
+    const words = result.error && /^internal error\.?$/i.test(result.error) && rawFinal ? `${rawFinal}\n\n${result.error}` : (result.error ?? notice);
+    const failed = words !== undefined;
+    const why = !failed && result.stopReason && result.stopReason !== 'end_turn' ? `The turn stopped: ${result.stopReason}.` : '';
+    const body = failed ? [held, words].filter(Boolean).join('\n\n') : [final || '(The turn ended without a final message.)', why].filter(Boolean).join('\n\n');
     // The host's exit report carries the process code and resume instructions. Don't race it with the
     // pending request's generic transport error as the adapter exits.
     if (stopRequested || standalone || result.error === 'agent exited') return;
     void offerToTask({ kind: 'result', body, ...(failed ? { failed: true } : {}) }).then((taken) => {
       if (taken) write(`\n\n> Reported to ${spec.parent.address} as its task's result.\n`);
-      else void tellParent(body, 'agent-result');
+      // A task says by its status that the turn failed; a message has to say it itself.
+      else void tellParent(failed ? `This agent's turn failed. ${label} said:\n\n${body}` : body, 'agent-result');
     });
   };
 
@@ -258,9 +358,11 @@ export async function runAgent(dir: string): Promise<number> {
   const offerToTask = async (event: Omit<TaskEvent, 'at'>): Promise<boolean> => {
     if (taskFollow(dir) === 'none') return false;
     const file = offerEvent(dir, event);
-    const deadline = Date.now() + taskPickupMs();
-    while (Date.now() < deadline && !stopping) {
+    // Out of reach, the parent's server can't poll: the task gets its time once the connection is back.
+    let deadline = Date.now() + taskPickupMs();
+    while (Date.now() < deadline && !stopping && !queueClosed) {
       if (!fs.existsSync(file)) return true;
+      if (away()) deadline = Date.now() + taskPickupMs();
       await new Promise((resolve) => setTimeout(resolve, 200).unref());
     }
     if (!takeBack(file)) return true;
@@ -344,8 +446,10 @@ export async function runAgent(dir: string): Promise<number> {
       request: id,
       ...(prefixes.length ? { prefixes } : {}),
     }).then((taken) => (taken ? undefined : asMessage()));
-    const deadline = Date.now() + permissionWaitMs();
+    let deadline = Date.now() + permissionWaitMs();
     while (Date.now() < deadline && !undeliverable) {
+      // The parent can't answer what it can't get: its time starts once the connection is back.
+      if (away() && !stopping) deadline = Date.now() + permissionWaitMs();
       const answer = readJson<PermissionAnswer>(permissionAnswerFile(dir, id));
       if (answer) {
         write(`\n  - ${answer.allow ? 'allowed' : 'denied'} by ${spec.parent.address}`);
@@ -568,28 +672,31 @@ export async function runAgent(dir: string): Promise<number> {
   void maintainOnUse().catch(() => {});
 
   // The parent session has ended (not just its MCP server, which a plugin reload restarts): stop with it. A parent
-  // on another device is looked for in that device's listing; while the device is out of reach, nobody can tell,
-  // so the agent waits longer before it stops.
+  // on another device is looked for in that device's listing. While that device is out of reach nobody can tell, so
+  // the agent goes on, and what it has for its parent is held.
   let goneSince: number | undefined;
   let stopReason: string | undefined;
   const orphan = orphanMs(spec.parent.agent);
-  const unreachable = Math.max(orphan, unreachableMs());
+  let outOfReach = false;
   const watch = setInterval(() => {
     if (standalone) return;
     const present = parentPresent(spec);
-    if (present === true) {
+    if (outOfReach !== (present === undefined)) {
+      outOfReach = present === undefined;
+      write(outOfReach
+        ? `\n\n> ${spec.parent.address} can't be reached (${now()}). The agent goes on; what it has for it is held.\n`
+        : `\n\n> The connection to the device of ${spec.parent.address} is back (${now()}).\n`);
+    }
+    if (present !== false) {
       goneSince = undefined;
       return;
     }
     goneSince ??= Date.now();
-    const limit = present === undefined ? unreachable : orphan;
-    if (Date.now() - goneSince > limit) {
-      stopReason =
-        present === undefined
-          ? `the device ${spec.parent.address} is on has been out of reach for ${span(limit)}`
-          : `${spec.parent.address} has been gone for ${span(orphan)}`;
+    if (Date.now() - goneSince > orphan) {
+      stopReason = `${spec.parent.address} has been gone for ${span(orphan)}`;
       write(`\n\n— stopped: ${stopReason}\n`);
       stopRequested = true;
+      closeQueue();
       session.close();
     }
   }, Math.min(5000, Math.max(250, orphan / 3)));
@@ -622,9 +729,11 @@ export async function runAgent(dir: string): Promise<number> {
         });
       }, Math.min(30_000, Math.max(200, restAfter / 4)))
     : undefined;
+  const heldTimer = spec.remote ? setInterval(() => void (heldItems(dir).length && sendHeld()), 1000) : undefined;
   const shutdown = () => {
     stopReason ??= 'it was stopped (stop_agent, or a signal)';
     stopRequested = true;
+    closeQueue();
     session.close();
   };
   process.on('SIGTERM', shutdown);
@@ -642,11 +751,15 @@ export async function runAgent(dir: string): Promise<number> {
     if (!standalone && !(await offerToTask({ kind: 'result', body, failed: true }))) await tellParent(body, 'agent-result');
   }
   stopping = true;
+  clearInterval(heldTimer);
+  queueClosed = true;
   reviewer?.close();
   clearInterval(watch);
   clearInterval(restTimer);
   stopPump();
   await pushes.catch(() => undefined);
+  await sending;
+  closeQueue();
   await session.finishHistory();
   clearHosted(peerId);
   notePeerExit(peerId);

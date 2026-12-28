@@ -47,6 +47,12 @@ current settings in the error. A model change leaves the permission mode alone.
   ends.
   Messages from its parent tell the subagent not to reply with `send_message`; if it still calls `send_message` to its
   parent during a turn, that text is held and included in the turn's final report instead of sent twice.
+- **A turn that failed:** when the harness could not finish the turn (no network, out of usage, a provider's error),
+  its own words take the report's place, unchanged: `Internal error: getaddrinfo ENOTFOUND opencode.ai`, or `You've hit
+  your usage limit…`. A background task ends as `failed` with them; a message starts with `This agent's turn failed.`
+  and then quotes them. That includes a harness that ends such a turn normally: Codex's failures, Antigravity's `⚠ …`
+  notices and Cursor's "Upgrade your plan to continue". telepathy doesn't start the agent again on its own. It keeps
+  its conversation, and a `send_message` goes on from there.
 - **Transcript.** `~/.telepathy/agents/<harness>-<name>/transcript.md` contains the task, messages observed by the
   host, agent text, tool names and statuses, permissions and delivery notes. The native session ID is what the
   harness loads on resume. See [Session history](history.md) for storage, archiving and retention.
@@ -132,8 +138,7 @@ start_agent(harness: "opencode", description: "Build bridge API", prompt: "Add t
 ```
 
 - **The report** is the task's result: Claude gets it when the agent's turn ends, and starts on it if it was idle. A
-  turn that fails with an error settles the task as `failed`, and so does one whose whole final message is the
-  harness's own plan or usage notice (Cursor's "Upgrade your plan to continue").
+  turn that failed settles the task as `failed`, with the harness's own words.
 - **Follow-ups:** `send_message` to an idle agent returns a task the same way (`opencode:build-bridge-api#2`), whose
   result is its next report. A `send_message` while a task already follows the running turn steers that turn without
   opening a second competing task. A `send_message` that resumes a stopped agent returns a task too. Calling Claude's built-in `SendMessage` on an agent started with `start_agent` is
@@ -179,6 +184,13 @@ start_agent(harness: "codex", device: "laptop", description: "Run the GPU tests"
   over the bridge as messages from `<agent>:<name>@<device>`; `send_message`, `stop_agent` and `answer_permission`
   reach it by that address. In Claude Code's terminal it is a background task as above, with TaskStop and the
   permission dialog: the server polls that device's bridge every 2 seconds.
+- **When the connection is lost:** the agent goes on working there, for as long as it takes. Its reports, its permission
+  requests and what it sends your session with `send_message` are held on that device and delivered once, as soon as
+  the two devices reach each other again. A background task stays open meanwhile, says since when the device can't
+  be reached, and then gets the report. A permission request's 10 minutes start when it can be delivered. A message
+  to any other session on a device out of reach still fails at once. `TaskStop` on such a task is passed on when
+  the connection is back, as long as your session runs.
 - **Lifetime:** it stops when the session that started it ends, 15 seconds after that session leaves the device's
   listing (10 minutes for other agents). While the starting device is out of reach, nobody can tell whether the
-  session still runs, so the agent waits 10 minutes (`TELEPATHY_AGENT_UNREACHABLE_MS`) before it stops.
+  session still runs, so the agent goes on, and this is checked when the device is back. If that device is no longer
+  allowed to start agents there (`deny-agents`, `forget`), it is not waited for.

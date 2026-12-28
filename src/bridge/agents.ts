@@ -5,7 +5,7 @@ import { ensureDir, readJson, writeJsonAtomic } from '../core/paths.ts';
 import { listPeers } from '../core/peers.ts';
 import { procStart } from '../core/proc.ts';
 import { type PermissionPolicy, readPolicy, updatePolicy } from '../agent/policy.ts';
-import { claimEvent, endLease, leaseTask, type TaskEvent, taskOpen } from '../agent/task.ts';
+import { claimEvent, endLease, forgetHanded, handEvent, leaseTask, type TaskEvent, taskOpen } from '../agent/task.ts';
 import {
   type AgentEntry,
   type AgentSpec,
@@ -58,7 +58,7 @@ export type AgentRequest =
       /** The caller follows it as an MCP task: open one from the start, until that task's own polls take over. */
       leaseMs?: number;
     }
-  | { op: 'poll'; address: string; /** The MCP task following it: renews its lease and takes the next event. */ task?: string; leaseMs?: number; close?: boolean }
+  | { op: 'poll'; address: string; /** The MCP task following it: renews its lease and takes the next event. */ task?: string; leaseMs?: number; close?: boolean; /** The last event this task received, or empty: any other is given again. */ ack?: string; /** A new task: what an earlier one of its name was handed is not its. */ fresh?: boolean }
   | { op: 'answer'; address: string; request: string; allow: boolean; /** Allow the request's command prefixes from now on. */ always?: boolean }
   | { op: 'stop'; address: string }
   | { op: 'model'; address: string; createdAt: string; model?: string; effort?: string }
@@ -163,11 +163,13 @@ export async function serveAgentRequest(
       if (request.close) {
         endLease(entry.dir, request.task);
         endLease(entry.dir, START_LEASE);
+        forgetHanded(entry.dir, request.task);
         return { ok: true, agent: info(entry) };
       }
       leaseTask(entry.dir, request.task, ownStart, leaseFor(request.leaseMs));
       endLease(entry.dir, START_LEASE);
-      const event = claimEvent(entry.dir);
+      if (request.fresh) forgetHanded(entry.dir, request.task);
+      const event = typeof request.ack === 'string' ? handEvent(entry.dir, request.task, request.ack) : claimEvent(entry.dir);
       return { ok: true, agent: info(entry), ...(event ? { event } : {}) };
     }
     return { ok: true, agent: info(entry) };
