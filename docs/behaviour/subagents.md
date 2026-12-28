@@ -28,8 +28,10 @@ Omit `prompt` in this mode if the person wants to write the first message. The p
 permissions and receives the agent's reports. A start result includes the `telepathy web` command for that
 agent. In Claude Code the task carries it in the immediate response.
 
-`set_model` accepts a model, effort or both. Only the agent's parent can use this tool. An idle agent
-applies a change immediately. A busy one schedules it between turns and writes the outcome to the transcript.
+`set_model` accepts a model, effort or both. Only the agent's parent can use this tool. With
+every harness a change counts from the agent's next turn. An idle agent is changed at once. A busy one keeps its old
+settings until the running turn ends, also for a message that joins that turn; the result says so and names the
+settings it is still using, and the outcome goes to the transcript.
 A model can change the effort choices. If the harness accepts the model but refuses the effort, check the
 current settings in the error. A model change leaves the permission mode alone.
 

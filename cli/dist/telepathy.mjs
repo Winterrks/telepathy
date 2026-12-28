@@ -4704,6 +4704,11 @@ function commandProblem(cmd) {
   }
   if (!cmd.model && !cmd.effort) return "Specify a model, an effort level or both.";
 }
+function waitingChange(wanted, offer) {
+  const keys = ["model", "effort"].filter((key) => wanted[key]);
+  const now2 = keys.flatMap((key) => offer[key]?.current ? [`${key} ${offer[key].current}`] : []);
+  return `Not applied yet: the agent is in the middle of a turn. ${keys.map((key) => `${key} ${wanted[key]}`).join(" and ")} will be set when that turn ends. Until then it goes on with ${now2.length ? now2.join(" and ") : "its current settings"}, also for a message you send it now that joins this turn. The transcript then says "Applied", or why the change failed.`;
+}
 function serveControls(dir, session, settings, write, submit, changed2) {
   const id = crypto7.randomUUID();
   const box = ensureDir(mailbox(dir, id));
@@ -4755,15 +4760,16 @@ function serveControls(dir, session, settings, write, submit, changed2) {
     pending = wanted;
     error62 = void 0;
     publish();
-    let result = { ok: true, pending: true, text: "Change scheduled for the next turn. Check the transcript for confirmation." };
+    let result = { ok: true, pending: true, text: waitingChange(wanted, settings.offer) };
     const job = session.betweenTurns(async () => {
       if (closed) return;
       try {
         const applied = await settings.apply(wanted);
-        result = { ok: true, text: `Applied ${applied.settings.join(", ")}.` };
+        const done = `Applied ${applied.settings.join(", ")}.`;
+        result = { ok: true, text: `${done} It counts from the agent's next turn, which starts with the next message to it.` };
         write(`
 
-> ${result.text}
+> ${done}
 `);
       } catch (err) {
         const { model, effort } = settings.offer;
@@ -30017,7 +30023,7 @@ var init_tools2 = __esm({
       },
       set_model: {
         title: "Change a running agent\u2019s model or effort",
-        description: "Change the model, reasoning effort or both in an ACP agent this session started. A busy agent applies the change between turns. Use list_options to discover choices.",
+        description: "Change the model, reasoning effort or both in an ACP agent this session started. With every harness it counts from the next turn of the agent: a turn that is already running, and a message that joins it, stay at the old settings, and the result says so. Use list_options to discover choices.",
         args: {
           agent: external_exports.string().describe("Agent address from start_agent, including @device for a remote agent"),
           model: external_exports.string().optional().describe("A model ID or unique part of it"),

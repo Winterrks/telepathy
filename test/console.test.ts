@@ -263,7 +263,10 @@ test('dashboard and deep links share one local server, enforce authentication an
     env.FAKE_ACP_HOLD_MS = '3000';
     try { run('start', 'opencode', '--name', 'busy', 'First'); } finally { delete env.FAKE_ACP_HOLD_MS; }
     const dir = folder('opencode-busy');
-    assert.match(run('set-model', 'busy', 'opus', '--effort', 'high'), /scheduled/);
+    assert.match(
+      run('set-model', 'busy', 'opus', '--effort', 'high'),
+      /Not applied yet: .*model opus and effort high will be set when that turn ends\. Until then it goes on with model \S+ and effort \S+, also for a message/,
+    );
     assert.match(run('send', 'busy', 'Second'), /Submitted/);
     await waitFor(() => fs.readFileSync(path.join(dir, 'transcript.md'), 'utf8').includes('Final report 2'));
     const sequence = logs().filter((l) => l.method === 'session/prompt' || l.method === 'session/set_config_option').slice(-4);
@@ -282,7 +285,7 @@ test('dashboard and deep links share one local server, enforce authentication an
       assert.equal(cli('send', 'native', 'wrong session').status, 1);
       run('send', 'terminal', 'Read this please');
       assert.match(run('transcript', 'terminal'), /Read this please/);
-      assert.match(run('set-model', 'terminal', '--effort', 'high'), /Applied effort high/);
+      assert.match(run('set-model', 'terminal', '--effort', 'high'), /Applied effort high\. It counts from the agent's next turn/);
     } finally {
       acp.child.kill('SIGTERM');
       other.child.kill('SIGTERM');

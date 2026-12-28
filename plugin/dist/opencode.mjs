@@ -24922,7 +24922,7 @@ var TOOLS = {
   },
   set_model: {
     title: "Change a running agent\u2019s model or effort",
-    description: "Change the model, reasoning effort or both in an ACP agent this session started. A busy agent applies the change between turns. Use list_options to discover choices.",
+    description: "Change the model, reasoning effort or both in an ACP agent this session started. With every harness it counts from the next turn of the agent: a turn that is already running, and a message that joins it, stay at the old settings, and the result says so. Use list_options to discover choices.",
     args: {
       agent: external_exports.string().describe("Agent address from start_agent, including @device for a remote agent"),
       model: external_exports.string().optional().describe("A model ID or unique part of it"),

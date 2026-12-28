@@ -30,8 +30,9 @@ message each other.
 - **Choosing an agent.** `list_options` shows installed ACP harnesses and the model IDs and effort levels they
   offer on this and other allowed devices. Filter with `harness`, `device` (or `environment`), or both. Use
   `device: "local"` for just this machine. Discovery prefers session/options when available and may otherwise open a short session without a prompt.
-  `set_model` changes the `model`, `effort` or both of an agent you started. A change during a turn waits for
-  the turn to finish. Check the transcript for the adapter's confirmation.
+  `set_model` changes the `model`, `effort` or both of an agent you started. It counts from the
+  agent's next turn, with every harness: a turn already running, and a message that joins it, stay at the old
+  settings. The result says which case it is, and the transcript has the adapter's confirmation.
 - **History.** `transcript.md` summarizes the conversation, tool calls and permission decisions. The harness
   keeps the native conversation for resume. New Codex sessions can appear in the Telepathy section. Claude
   and OpenCode sessions can be archived in their own apps while remaining available in `telepathy web`.

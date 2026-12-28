@@ -5730,6 +5730,11 @@ function commandProblem(cmd) {
   }
   if (!cmd.model && !cmd.effort) return "Specify a model, an effort level or both.";
 }
+function waitingChange(wanted, offer) {
+  const keys = ["model", "effort"].filter((key) => wanted[key]);
+  const now2 = keys.flatMap((key) => offer[key]?.current ? [`${key} ${offer[key].current}`] : []);
+  return `Not applied yet: the agent is in the middle of a turn. ${keys.map((key) => `${key} ${wanted[key]}`).join(" and ")} will be set when that turn ends. Until then it goes on with ${now2.length ? now2.join(" and ") : "its current settings"}, also for a message you send it now that joins this turn. The transcript then says "Applied", or why the change failed.`;
+}
 function serveControls(dir, session, settings, write, submit, changed2) {
   const id = crypto9.randomUUID();
   const box = ensureDir(mailbox(dir, id));
@@ -5781,15 +5786,16 @@ function serveControls(dir, session, settings, write, submit, changed2) {
     pending = wanted;
     error = void 0;
     publish();
-    let result = { ok: true, pending: true, text: "Change scheduled for the next turn. Check the transcript for confirmation." };
+    let result = { ok: true, pending: true, text: waitingChange(wanted, settings.offer) };
     const job = session.betweenTurns(async () => {
       if (closed) return;
       try {
         const applied = await settings.apply(wanted);
-        result = { ok: true, text: `Applied ${applied.settings.join(", ")}.` };
+        const done = `Applied ${applied.settings.join(", ")}.`;
+        result = { ok: true, text: `${done} It counts from the agent's next turn, which starts with the next message to it.` };
         write(`
 
-> ${result.text}
+> ${done}
 `);
       } catch (err) {
         const { model, effort } = settings.offer;

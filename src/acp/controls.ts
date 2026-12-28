@@ -39,6 +39,20 @@ export function commandProblem(cmd: ControlCommand): string | undefined {
   if (!cmd.model && !cmd.effort) return 'Specify a model, an effort level or both.';
 }
 
+/**
+ * What a caller has to know about a change to a busy agent. The host asks no harness to change in the middle of a
+ * turn, so this holds for all of them, and a message that joins the running turn is worked on at the old settings too.
+ */
+export function waitingChange(wanted: ModelChange, offer: Pick<Offer, 'model' | 'effort'>): string {
+  const keys = (['model', 'effort'] as const).filter((key) => wanted[key]);
+  const now = keys.flatMap((key) => (offer[key]?.current ? [`${key} ${offer[key].current}`] : []));
+  return (
+    `Not applied yet: the agent is in the middle of a turn. ${keys.map((key) => `${key} ${wanted[key]}`).join(' and ')} will be set when that turn ends. ` +
+    `Until then it goes on with ${now.length ? now.join(' and ') : 'its current settings'}, also for a message you send it now that joins this turn. ` +
+    'The transcript then says "Applied", or why the change failed.'
+  );
+}
+
 export function serveControls(
   dir: string,
   session: AcpSession,
@@ -97,13 +111,14 @@ export function serveControls(
     pending = wanted;
     error = undefined;
     publish();
-    let result: ControlResult = { ok: true, pending: true, text: 'Change scheduled for the next turn. Check the transcript for confirmation.' };
+    let result: ControlResult = { ok: true, pending: true, text: waitingChange(wanted, settings.offer) };
     const job = session.betweenTurns(async () => {
       if (closed) return;
       try {
         const applied = await settings.apply(wanted);
-        result = { ok: true, text: `Applied ${applied.settings.join(', ')}.` };
-        write(`\n\n> ${result.text}\n`);
+        const done = `Applied ${applied.settings.join(', ')}.`;
+        result = { ok: true, text: `${done} It counts from the agent's next turn, which starts with the next message to it.` };
+        write(`\n\n> ${done}\n`);
       } catch (err) {
         const { model, effort } = settings.offer;
         const actual = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
