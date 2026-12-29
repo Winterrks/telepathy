@@ -1,6 +1,6 @@
 {
   "name": "telepathy",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Telepathy for your coding agents: this CodeBuddy Code session or WorkBuddy task and Claude Code, Codex, OpenCode, Copilot CLI and other sessions on this machine and your other devices message each other, and their messages wake it. Messages stay on this machine in ~/.telepathy unless you start telepathy bridge (your own devices only) or connect a Grok Bot.",
   "author": {
     "name": "Winterrks"
