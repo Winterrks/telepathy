@@ -1,0 +1,49 @@
+{
+  "description": "telepathy, for CodeBuddy Code and WorkBuddy (the process it runs in says which): register the session, hand over messages before a prompt, after a tool call and at the end of a turn, and note when it touches files another agent session is editing. In WorkBuddy the Stop hook waits for the next message, for up to a day, because that is the only thing that wakes an idle task; it lets go as soon as the user types.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/dist/hook.mjs\" --agent codebuddy session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/dist/hook.mjs\" --agent codebuddy inbox UserPromptSubmit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/dist/hook.mjs\" --agent codebuddy inbox PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEBUDDY_PLUGIN_ROOT}/dist/hook.mjs\" --agent codebuddy turn-end",
+            "timeout": 86400
+          }
+        ]
+      }
+    ]
+  }
+}

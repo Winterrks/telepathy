@@ -2,9 +2,9 @@ import { createRequire as __umCreateRequire } from 'node:module'; const require 
 
 // src/update-all.ts
 import { spawn as spawn4 } from "node:child_process";
-import fs10 from "node:fs";
-import os6 from "node:os";
-import path11 from "node:path";
+import fs11 from "node:fs";
+import os7 from "node:os";
+import path12 from "node:path";
 
 // src/cli-self-update.ts
 import { execFileSync } from "node:child_process";
@@ -176,6 +176,16 @@ function claude() {
   return Object.entries(plugins).filter(([key]) => key.startsWith("telepathy@")).flatMap(
     ([key, entries2]) => (entries2 ?? []).filter((e) => e.version && e.installPath).map((e) => ({ agent: "claude", version: e.version, dir: e.installPath, marketplace: key.slice("telepathy@".length) }))
   );
+}
+var workbuddyDirs = () => [".workbuddy-ai", ".workbuddy"].map((dir) => path2.join(home(), dir));
+function buddy(agent) {
+  const dirs = agent === "workbuddy" ? workbuddyDirs() : [configuredEnv("CODEBUDDY_CONFIG_DIR") || path2.join(home(), ".codebuddy")];
+  return dirs.flatMap((dir) => {
+    const record2 = readJson(path2.join(dir, "plugins", "installed_plugins.json"));
+    return Object.entries(record2?.plugins ?? {}).filter(([key]) => key.startsWith("telepathy@")).flatMap(
+      ([key, entries2]) => (Array.isArray(entries2) ? entries2 : []).filter((e) => e.version && e.installPath).map((e) => ({ agent, version: e.version, dir: e.installPath, marketplace: key.slice("telepathy@".length) }))
+    );
+  });
 }
 function codex() {
   const cache2 = path2.join(process.env.CODEX_HOME || path2.join(home(), ".codex"), "plugins", "cache");
@@ -436,7 +446,9 @@ function findInstalls() {
     ...antigravity(),
     ...packageCache("opencode"),
     ...packageCache("kilo"),
-    ...kimi()
+    ...kimi(),
+    ...buddy("codebuddy"),
+    ...buddy("workbuddy")
   ];
 }
 function installsInScope(installs = findInstalls()) {
@@ -448,7 +460,8 @@ function installsInScope(installs = findInstalls()) {
 // src/core/plugin-files.ts
 var errorText = (err) => err instanceof Error ? err.message : String(err);
 function installedCopy(previous, installs = installsInScope()) {
-  const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace);
+  const app = (i) => i.agent === "workbuddy" ? path3.resolve(i.dir).split(path3.join("plugins", "cache"))[0] : "";
+  const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace && app(i) === app(previous));
   return candidates.find((i) => path3.resolve(i.dir) === path3.resolve(previous.dir)) ?? (candidates.length === 1 ? candidates[0] : void 0);
 }
 var runtimeFiles = [
@@ -517,6 +530,7 @@ function managed(install) {
   const parent = path3.dirname(dir);
   if (agent === "devin" && /telepathy/i.test(path3.basename(parent))) return "versions";
   if (agent === "codex" && path3.basename(parent) === "telepathy") return "versions";
+  if ((agent === "codebuddy" || agent === "workbuddy") && path3.basename(parent) === "telepathy" && path3.basename(path3.dirname(path3.dirname(parent))) === "cache") return "versions";
   if (agent === "claude") {
     const cache2 = path3.join(process.env.CLAUDE_CONFIG_DIR || path3.join(os3.homedir(), ".claude"), "plugins", "cache");
     if (path3.basename(parent) === "telepathy" && path3.dirname(path3.dirname(parent)) === cache2) return "versions";
@@ -725,7 +739,10 @@ var AGENT_IDS = [
   "antigravity",
   "hermes",
   "openclaw",
-  "pi"
+  "pi",
+  // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
+  "workbuddy",
+  "codebuddy"
 ];
 var SPECS = {
   // Its plugin monitor wakes interactive CLI sessions; the hooks cover sessions without one (the Claude app's Code
@@ -772,6 +789,23 @@ var SPECS = {
   antigravity: { id: "antigravity", label: "Antigravity", names: ["agy", "antigravity"], nextTurnHook: true },
   hermes: { id: "hermes", label: "Hermes Agent", names: ["hermes"], script: /(^|[\s/])hermes(\s|$)/ },
   openclaw: { id: "openclaw", label: "OpenClaw", names: ["openclaw"], script: /(^|[\s/])openclaw(\.mjs|\.js)?(\s|$)/ },
+  // Tencent's desktop app, international (`WorkBuddy AI.app`) and mainland (`WorkBuddy.app`). One Electron process
+  // runs every task, so a session is a task, never a process.
+  workbuddy: {
+    id: "workbuddy",
+    label: "WorkBuddy",
+    exe: /\/WorkBuddy[^/]*\.app\/Contents\/MacOS\/[^/]+$/,
+    env: ["WORKBUDDY_STARTUP_PID"],
+    nextTurnHook: true
+  },
+  codebuddy: {
+    id: "codebuddy",
+    label: "CodeBuddy Code",
+    names: ["codebuddy", "cbc"],
+    script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+    env: ["CODEBUDDY_PLUGIN_ROOT"],
+    nextTurnHook: true
+  },
   pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
 };
 var agentSpec = (agent) => SPECS[agent];
@@ -788,13 +822,40 @@ var SESSION_MARKERS = [
   "OPENCODE",
   "TELEPATHY_AGENT_PID",
   "TELEPATHY_NAME",
+  "CODEBUDDY_SESSION_ID",
+  "CODEBUDDY_PROJECT_DIR",
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
 ];
 
 // src/cli/harnesses.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
+import fs7 from "node:fs";
+import path7 from "node:path";
+
+// src/core/workbuddy-cli.ts
 import fs6 from "node:fs";
+import os5 from "node:os";
 import path6 from "node:path";
+var APPS = [
+  { name: "WorkBuddy AI.app", dir: ".workbuddy-ai" },
+  { name: "WorkBuddy.app", dir: ".workbuddy" }
+];
+var appRoots = () => inTestSandbox() ? [process.env.TELEPATHY_WORKBUDDY_APPS ?? ""].filter(Boolean) : ["/Applications", path6.join(os5.homedir(), "Applications")];
+function workbuddyApps(roots = appRoots()) {
+  return APPS.flatMap(({ name, dir }) => {
+    const cli = roots.map((root) => path6.join(root, name, "Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy")).find((file) => fs6.existsSync(file));
+    return cli ? [{ cli, configDir: path6.join(os5.homedir(), dir) }] : [];
+  });
+}
+var workbuddyStep = (app, args) => ({
+  cmd: app.cli,
+  args,
+  env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1", CODEBUDDY_CONFIG_DIR: app.configDir }
+});
+var workbuddyAppOf = (pluginDir, apps = workbuddyApps()) => apps.find((app) => path6.resolve(pluginDir).startsWith(app.configDir + path6.sep));
+var buddyFailed = (output) => /✘|Authentication required|is not installed|not found|^\s*(Error|Failed)\b/m.test(output);
+
+// src/cli/harnesses.ts
 var REPO = "https://github.com/Winterrks/telepathy";
 var OPENCODE_SPEC = `telepathy@git+${REPO}.git`;
 var HARNESSES = [
@@ -941,6 +1002,28 @@ var HARNESSES = [
     install: { kind: "kimi" }
   },
   {
+    agent: "codebuddy",
+    bins: ["codebuddy", "cbc"],
+    passthroughBin: "codebuddy",
+    defaultMode: "acp",
+    acp: { bin: "codebuddy", fallbacks: ["cbc"], args: ["--acp"], adapter: false },
+    install: {
+      kind: "commands",
+      steps: [
+        { cmd: "codebuddy", args: ["plugin", "marketplace", "add", "Winterrks/telepathy"] },
+        { cmd: "codebuddy", args: ["plugin", "install", "telepathy@telepathy"], failed: buddyFailed }
+      ]
+    }
+  },
+  {
+    // A desktop app: it has no command to run and no ACP mode. Setup and update still cover it.
+    agent: "workbuddy",
+    bins: ["workbuddy"],
+    defaultMode: "passthrough",
+    deliveryNote: "WorkBuddy is a desktop app: open it, and its tasks are reachable through the plugin.",
+    install: { kind: "workbuddy" }
+  },
+  {
     agent: "hermes",
     bins: ["hermes"],
     passthroughBin: "hermes",
@@ -969,7 +1052,7 @@ var harnesses = () => HARNESSES;
 function binPath(cmd, env = process.env) {
   try {
     const found = execFileSync2(process.platform === "win32" ? "where" : "which", [cmd], { env, encoding: "utf8" }).split("\n")[0].trim();
-    return found ? fs6.realpathSync(found) : void 0;
+    return found ? fs7.realpathSync(found) : void 0;
   } catch {
     return void 0;
   }
@@ -977,12 +1060,12 @@ function binPath(cmd, env = process.env) {
 function retiredAdapter(acp, env = process.env) {
   if (!acp.replaces) return void 0;
   const found = binPath(acp.bin, env);
-  return found && found.split(path6.sep).join("/").includes(`/node_modules/${acp.replaces}/`) ? acp.replaces : void 0;
+  return found && found.split(path7.sep).join("/").includes(`/node_modules/${acp.replaces}/`) ? acp.replaces : void 0;
 }
 
 // src/core/codex-hooks.ts
 import { spawn as spawn3 } from "node:child_process";
-import os5 from "node:os";
+import os6 from "node:os";
 
 // src/acp/failure.ts
 var record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -1207,16 +1290,16 @@ Sec-WebSocket-Version: 13\r
 
 // src/core/gatekeeper.ts
 import { execFileSync as execFileSync3, spawn as spawn2 } from "node:child_process";
-import fs7 from "node:fs";
-import path7 from "node:path";
+import fs8 from "node:fs";
+import path8 from "node:path";
 var USER_APPROVED = 64;
 var probeMs = () => envDurationMs("TELEPATHY_GATEKEEPER_PROBE_MS", 15e3);
 function executablePath(cmd, env = process.env) {
-  const candidates = cmd.includes("/") ? [cmd] : (env.PATH ?? "").split(path7.delimiter).filter(Boolean).map((dir) => path7.join(dir, cmd));
+  const candidates = cmd.includes("/") ? [cmd] : (env.PATH ?? "").split(path8.delimiter).filter(Boolean).map((dir) => path8.join(dir, cmd));
   for (const file of candidates) {
     try {
-      fs7.accessSync(file, fs7.constants.X_OK);
-      if (fs7.statSync(file).isFile()) return fs7.realpathSync(file);
+      fs8.accessSync(file, fs8.constants.X_OK);
+      if (fs8.statSync(file).isFile()) return fs8.realpathSync(file);
     } catch {
     }
   }
@@ -1303,7 +1386,7 @@ async function withAppServer(fn, limit) {
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
   if (held) throw new Error(heldNote("codex", held));
-  const child = spawn3("codex", ["app-server"], { cwd: os5.homedir(), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn3("codex", ["app-server"], { cwd: os6.homedir(), stdio: ["pipe", "pipe", "ignore"] });
   child.stdin.on("error", () => {
   });
   const rpc = new LineRpc(
@@ -1334,7 +1417,7 @@ async function withAppServer(fn, limit) {
 }
 var isTelepathy = (hook) => typeof hook.pluginId === "string" && hook.pluginId.startsWith("telepathy@");
 async function listHooks(rpc) {
-  const result = await rpc.request("hooks/list", { cwds: [os5.homedir()] });
+  const result = await rpc.request("hooks/list", { cwds: [os6.homedir()] });
   const seen = /* @__PURE__ */ new Map();
   for (const entry of result?.data ?? []) {
     for (const raw of entry.hooks ?? []) {
@@ -1368,7 +1451,7 @@ async function trustTelepathyCodexHooks(statuses) {
         return { trusted, left: [...left, ...missed], error: `Codex still shows ${missed.map((h) => h.eventName || h.key).join(", ")} as not trusted` };
       }
       return { trusted, left };
-    }, (path12) => via = path12);
+    }, (path13) => via = path13);
     return { ...result, via };
   } catch (err) {
     return { trusted: [], left: [], error: err.message };
@@ -1377,8 +1460,8 @@ async function trustTelepathyCodexHooks(statuses) {
 
 // src/core/kimi-plugin.ts
 import { execFileSync as execFileSync4 } from "node:child_process";
-import fs8 from "node:fs";
-import path8 from "node:path";
+import fs9 from "node:fs";
+import path9 from "node:path";
 var ID = "telepathy";
 var DEFAULT_SOURCE = "https://github.com/Winterrks/telepathy";
 var githubWeb = () => (process.env.TELEPATHY_GITHUB_WEB || "https://github.com").replace(/\/$/, "");
@@ -1419,18 +1502,18 @@ async function resolveSha(owner, repo, ref) {
 }
 function readManifestVersion(root) {
   try {
-    const version2 = JSON.parse(fs8.readFileSync(path8.join(root, ".kimi-plugin", "plugin.json"), "utf8")).version;
+    const version2 = JSON.parse(fs9.readFileSync(path9.join(root, ".kimi-plugin", "plugin.json"), "utf8")).version;
     return typeof version2 === "string" ? version2 : void 0;
   } catch {
     return void 0;
   }
 }
 function writeInstalled(plugins) {
-  const dir = path8.join(kimiHome(), "plugins");
-  fs8.mkdirSync(dir, { recursive: true });
-  const final = path8.join(dir, "installed.json");
-  fs8.writeFileSync(`${final}.tmp`, JSON.stringify({ version: 1, plugins }, null, 2), "utf8");
-  fs8.renameSync(`${final}.tmp`, final);
+  const dir = path9.join(kimiHome(), "plugins");
+  fs9.mkdirSync(dir, { recursive: true });
+  const final = path9.join(dir, "installed.json");
+  fs9.writeFileSync(`${final}.tmp`, JSON.stringify({ version: 1, plugins }, null, 2), "utf8");
+  fs9.renameSync(`${final}.tmp`, final);
 }
 async function installKimiPlugin(options = {}) {
   const home2 = kimiHome();
@@ -1448,16 +1531,16 @@ async function installKimiPlugin(options = {}) {
   try {
     const ref = await resolveRef(owner, repo, parsed.ref);
     const sha = await resolveSha(owner, repo, ref);
-    const managed2 = path8.join(home2, "plugins", "managed", ID);
+    const managed2 = path9.join(home2, "plugins", "managed", ID);
     const current = existing ? readManifestVersion(existing.root) : void 0;
     if (existing && existing.github?.installedSha === sha && current) {
       if (options.target && isNewer(options.target, current)) throw new Error("Kimi release is still at " + current);
       return { ok: true, output: `already at ${ref.value} (${sha.slice(0, 12)})`, version: current, changed: false };
     }
     if (options.dryRun) return { ok: true, output: `would download ${owner}/${repo}@${ref.value} (${sha.slice(0, 12)}) into ${managed2}` };
-    const parent = path8.dirname(managed2);
-    fs8.mkdirSync(parent, { recursive: true });
-    const staging = fs8.mkdtempSync(path8.join(parent, `${ID}-`));
+    const parent = path9.dirname(managed2);
+    fs9.mkdirSync(parent, { recursive: true });
+    const staging = fs9.mkdtempSync(path9.join(parent, `${ID}-`));
     const previous = `${staging}-previous`;
     const archive = `${staging}.tar.gz`;
     let moved = false;
@@ -1465,25 +1548,25 @@ async function installKimiPlugin(options = {}) {
     try {
       const res = await fetch(`${codeload()}/${owner}/${repo}/tar.gz/${sha}`, { signal: AbortSignal.timeout(12e4) });
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
-      fs8.writeFileSync(archive, Buffer.from(await res.arrayBuffer()));
+      fs9.writeFileSync(archive, Buffer.from(await res.arrayBuffer()));
       execFileSync4("tar", ["-xzf", archive, "-C", staging, "--strip-components=1"], { stdio: "ignore" });
       const version2 = readManifestVersion(staging);
       if (!version2) throw new Error("the download has no .kimi-plugin/plugin.json");
       if (options.target && isNewer(options.target, version2)) throw new Error("Kimi release is still at " + version2);
       if (current && isNewer(current, version2)) throw new Error("refusing to downgrade the Kimi plugin");
-      if (existing && fs8.existsSync(path8.join(existing.root, "plugin/dist/server.mjs")) && !fs8.existsSync(path8.join(staging, "plugin/dist/server.mjs"))) throw new Error("incomplete Kimi plugin");
+      if (existing && fs9.existsSync(path9.join(existing.root, "plugin/dist/server.mjs")) && !fs9.existsSync(path9.join(staging, "plugin/dist/server.mjs"))) throw new Error("incomplete Kimi plugin");
       try {
-        fs8.renameSync(managed2, previous);
+        fs9.renameSync(managed2, previous);
         moved = true;
       } catch (err) {
         if (err.code !== "ENOENT") throw err;
       }
-      fs8.renameSync(staging, managed2);
+      fs9.renameSync(staging, managed2);
       published = true;
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const entry = {
         id: ID,
-        root: fs8.realpathSync(managed2),
+        root: fs9.realpathSync(managed2),
         source: "github",
         enabled: existing?.enabled ?? true,
         installedAt: existing?.installedAt ?? now,
@@ -1494,16 +1577,16 @@ async function installKimiPlugin(options = {}) {
       };
       const plugins = existing ? installed.plugins.map((plugin) => plugin?.id === ID ? entry : plugin) : [...installed.plugins, entry];
       writeInstalled(plugins);
-      if (moved) fs8.rmSync(previous, { recursive: true, force: true });
+      if (moved) fs9.rmSync(previous, { recursive: true, force: true });
       const from = current && current !== version2 ? `${current} \u2192 ` : "";
       return { ok: true, output: `${existing ? "updated" : "installed"} ${from}${version2} (${ref.value}, ${sha.slice(0, 12)})`, version: version2, changed: true };
     } catch (err) {
-      fs8.rmSync(published ? managed2 : staging, { recursive: true, force: true });
-      if (moved) fs8.renameSync(previous, managed2);
+      fs9.rmSync(published ? managed2 : staging, { recursive: true, force: true });
+      if (moved) fs9.renameSync(previous, managed2);
       throw err;
     } finally {
-      fs8.rmSync(archive, { force: true });
-      fs8.rmSync(staging, { recursive: true, force: true });
+      fs9.rmSync(archive, { force: true });
+      fs9.rmSync(staging, { recursive: true, force: true });
     }
   } catch (err) {
     return { ok: false, output: err.message };
@@ -1511,8 +1594,8 @@ async function installKimiPlugin(options = {}) {
 }
 
 // src/core/update-guard.ts
-import fs9 from "node:fs";
-import path9 from "node:path";
+import fs10 from "node:fs";
+import path10 from "node:path";
 import { randomUUID } from "node:crypto";
 
 // src/core/proc.ts
@@ -1580,49 +1663,49 @@ function isSameProcess(pid, recordedStart) {
 
 // src/core/update-guard.ts
 function lockUpdates() {
-  const file = path9.join(ensureDir(stateDir()), "auto-update.lock");
+  const file = path10.join(ensureDir(stateDir()), "auto-update.lock");
   const lock = { pid: process.pid, start: procStart(process.pid), at: (/* @__PURE__ */ new Date()).toISOString(), token: randomUUID() };
   const temp = file + "." + lock.token;
-  fs9.writeFileSync(temp, JSON.stringify(lock), { flag: "wx", mode: 384 });
+  fs10.writeFileSync(temp, JSON.stringify(lock), { flag: "wx", mode: 384 });
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        fs9.linkSync(temp, file);
+        fs10.linkSync(temp, file);
         return () => {
-          if (readJson(file)?.token === lock.token) fs9.rmSync(file, { force: true });
+          if (readJson(file)?.token === lock.token) fs10.rmSync(file, { force: true });
         };
       } catch (e) {
         if (e.code !== "EEXIST") throw e;
         const old = readJson(file);
         if (old && isSameProcess(old.pid, old.start)) return;
-        const stat = fs9.statSync(file, { throwIfNoEntry: false });
+        const stat = fs10.statSync(file, { throwIfNoEntry: false });
         if (!stat) continue;
         if (!old && Date.now() - stat.mtimeMs < 6e4) return;
-        if (stat.ino === fs9.statSync(file, { throwIfNoEntry: false })?.ino) fs9.rmSync(file, { force: true });
+        if (stat.ino === fs10.statSync(file, { throwIfNoEntry: false })?.ino) fs10.rmSync(file, { force: true });
       }
     }
   } finally {
-    fs9.rmSync(temp, { force: true });
+    fs10.rmSync(temp, { force: true });
   }
 }
-var entries = (dir) => fs9.readdirSync(dir).filter((name) => !name.startsWith("."));
+var entries = (dir) => fs10.readdirSync(dir).filter((name) => !name.startsWith("."));
 var fields = ["pid", "procStart", "peerId", "address", "sessionId", "harnessSessionId", "slug"];
 function sessionCheck() {
   const root = stateDir();
-  const deviceFile = path9.join(root, "bridge", "device.json");
+  const deviceFile = path10.join(root, "bridge", "device.json");
   const deviceId = readJson(deviceFile)?.id;
-  const webFile = path9.join(root, "web", "server.json");
+  const webFile = path10.join(root, "web", "server.json");
   const web = () => readJson(webFile);
   const dashboard = web();
   const active = dashboard && isSameProcess(dashboard.pid, dashboard.procStart);
   const hosts = /* @__PURE__ */ new Map();
   withProcessSnapshot(() => {
     for (const kind of ["agents", "acp-runs", "headless"]) {
-      const dir = path9.join(root, kind);
-      if (!fs9.existsSync(dir)) continue;
+      const dir = path10.join(root, kind);
+      if (!fs10.existsSync(dir)) continue;
       for (const name of entries(dir)) {
         if (kind === "headless" && !name.endsWith(".json")) continue;
-        const file = kind === "headless" ? path9.join(dir, name) : path9.join(dir, name, "state.json");
+        const file = kind === "headless" ? path10.join(dir, name) : path10.join(dir, name, "state.json");
         const host = readJson(file);
         if (host && (!host.status || host.status === "ready") && isSameProcess(host.pid, host.procStart)) hosts.set(file, host);
       }
@@ -1630,7 +1713,7 @@ function sessionCheck() {
   });
   return () => {
     const problems = [];
-    if (active && !fs9.existsSync(path9.join(root, "web", "paused.json"))) {
+    if (active && !fs10.existsSync(path10.join(root, "web", "paused.json"))) {
       const current = web();
       if (!current || current.port !== dashboard.port || current.key !== dashboard.key || !isSameProcess(current.pid, current.procStart)) {
         problems.push("dashboard link changed or server exited");
@@ -1641,7 +1724,7 @@ function sessionCheck() {
       for (const [file, before] of hosts) {
         const after = readJson(file);
         if (!after || !isSameProcess(before.pid, before.procStart) || fields.some((name) => before[name] !== void 0 && before[name] !== after[name]) || before.status === "ready" && after.status !== "ready") {
-          problems.push(path9.relative(root, file) + " stopped or changed identity during the update");
+          problems.push(path10.relative(root, file) + " stopped or changed identity during the update");
         }
       }
     });
@@ -1650,9 +1733,9 @@ function sessionCheck() {
 }
 
 // src/version-check.ts
-import path10 from "node:path";
+import path11 from "node:path";
 var DEFAULT_URL = "https://raw.githubusercontent.com/Winterrks/telepathy/main/package.json";
-var cacheFile = () => path10.join(stateDir(), "github-version.json");
+var cacheFile = () => path11.join(stateDir(), "github-version.json");
 function cachedGithubVersion() {
   return readJson(cacheFile())?.version;
 }
@@ -1700,11 +1783,24 @@ function stepsFor(install) {
       return isOpencodeNpmInstall(install) ? "opencode-npm" : "cache";
     case "kimi":
       return "kimi";
+    case "codebuddy":
+      return [
+        { cmd: "codebuddy", args: ["plugin", "marketplace", "update", marketplace] },
+        { cmd: "codebuddy", args: ["plugin", "update", `telepathy@${marketplace}`], failed: buddyFailed }
+      ];
+    case "workbuddy": {
+      const app = workbuddyAppOf(install.dir);
+      if (!app) throw new Error("the WorkBuddy app was not found in Applications");
+      return [
+        workbuddyStep(app, ["plugin", "marketplace", "update", marketplace]),
+        { ...workbuddyStep(app, ["plugin", "update", `telepathy@${marketplace}`]), failed: buddyFailed }
+      ];
+    }
     default:
       return "cache";
   }
 }
-async function runHarnessCommand({ cmd, args }, cwd = os6.homedir(), env = process.env) {
+async function runHarnessCommand({ cmd, args, env: extra, failed }, cwd = os7.homedir(), env = process.env) {
   const blocked = sandboxSpawnBlock(cmd);
   if (blocked) return { ok: false, output: blocked };
   if (cmd === "codex" && inTestSandbox()) {
@@ -1717,7 +1813,7 @@ async function runHarnessCommand({ cmd, args }, cwd = os6.homedir(), env = proce
   if (held) return { ok: false, output: heldNote(cmd, held), held: true };
   return new Promise((resolve) => {
     let output = "";
-    const child = spawn4(cmd, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn4(cmd, args, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
     const timer = setTimeout(() => child.kill("SIGKILL"), STEP_TIMEOUT_MS);
     child.stdout.on("data", (d) => output += d);
     child.stderr.on("data", (d) => output += d);
@@ -1732,59 +1828,59 @@ async function runHarnessCommand({ cmd, args }, cwd = os6.homedir(), env = proce
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ ok: code === 0, output: code === null ? `timed out after ${STEP_TIMEOUT_MS / 1e3}s` : output });
+      resolve({ ok: code === 0 && !failed?.(output), output: code === null ? `timed out after ${STEP_TIMEOUT_MS / 1e3}s` : output });
     });
   });
 }
 async function refreshPackageCache(install, target) {
-  const cache2 = process.env.XDG_CACHE_HOME || path11.join(os6.homedir(), ".cache");
+  const cache2 = process.env.XDG_CACHE_HOME || path12.join(os7.homedir(), ".cache");
   const npm = isOpencodeNpmInstall(install);
-  const base = path11.join(cache2, install.agent);
-  const relative = path11.relative(base, install.dir).split(path11.sep);
+  const base = path12.join(cache2, install.agent);
+  const relative = path12.relative(base, install.dir).split(path12.sep);
   if (outsideIsolatedHome(base) || relative.includes("..") || !["npm", "packages"].includes(relative[0])) {
     throw new Error("plugin cache outside the active profile");
   }
   const verify = verifyReplacement(install, target);
-  const stage = fs10.mkdtempSync(path11.join(base, ".telepathy-update-"));
+  const stage = fs11.mkdtempSync(path12.join(base, ".telepathy-update-"));
   const env = { ...process.env, TELEPATHY_DISABLED: "1", TELEPATHY_AUTO_UPDATE: "0", XDG_CACHE_HOME: stage };
   try {
     if (npm) {
       Object.assign(env, {
         HOME: stage,
-        XDG_CONFIG_HOME: path11.join(stage, "config"),
-        XDG_DATA_HOME: path11.join(stage, "data"),
-        XDG_STATE_HOME: path11.join(stage, "state"),
+        XDG_CONFIG_HOME: path12.join(stage, "config"),
+        XDG_DATA_HOME: path12.join(stage, "data"),
+        XDG_STATE_HOME: path12.join(stage, "state"),
         OPENCODE_DISABLE_AUTOUPDATE: "true",
         NPM_CONFIG_IGNORE_SCRIPTS: "true"
       });
       for (const key of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_DB"]) delete env[key];
     }
-    const result = await runHarnessCommand(npm ? { cmd: "opencode", args: ["plugin", "add", OPENCODE_SPEC2] } : { cmd: install.agent, args: ["debug", "config"] }, npm ? stage : os6.homedir(), env);
+    const result = await runHarnessCommand(npm ? { cmd: "opencode", args: ["plugin", "add", OPENCODE_SPEC2] } : { cmd: install.agent, args: ["debug", "config"] }, npm ? stage : os7.homedir(), env);
     if (!result.ok && result.held) return result;
-    const staged = path11.join(stage, install.agent);
-    const parent = path11.join(staged, relative[0], relative[1]);
-    const timestamp = npm && fs10.existsSync(parent) ? fs10.readdirSync(parent).filter((n) => /^\d+$/.test(n)).sort().at(-1) : void 0;
+    const staged = path12.join(stage, install.agent);
+    const parent = path12.join(staged, relative[0], relative[1]);
+    const timestamp = npm && fs11.existsSync(parent) ? fs11.readdirSync(parent).filter((n) => /^\d+$/.test(n)).sort().at(-1) : void 0;
     if (npm && timestamp) relative[2] = timestamp;
-    const next = path11.join(staged, ...relative);
-    const pkg = readJson(path11.join(next, "package.json"));
+    const next = path12.join(staged, ...relative);
+    const pkg = readJson(path12.join(next, "package.json"));
     if (!result.ok || !pkg?.version || pkg.name !== "telepathy" || npm && !timestamp) {
       return { ok: false, output: "it didn't reinstall telepathy, so the old copy was kept." };
     }
     verify({ ...install, version: pkg.version, dir: next });
     if (npm) {
-      const currentDir = path11.dirname(path11.dirname(install.dir));
-      const newDir = path11.join(path11.dirname(currentDir), timestamp);
-      if (fs10.existsSync(newDir) || Number(timestamp) <= Number(path11.basename(currentDir))) throw new Error("invalid OpenCode install time");
-      fs10.renameSync(path11.join(parent, timestamp), newDir);
+      const currentDir = path12.dirname(path12.dirname(install.dir));
+      const newDir = path12.join(path12.dirname(currentDir), timestamp);
+      if (fs11.existsSync(newDir) || Number(timestamp) <= Number(path12.basename(currentDir))) throw new Error("invalid OpenCode install time");
+      fs11.renameSync(path12.join(parent, timestamp), newDir);
     } else {
       swapFolder(next, install.dir, () => {
         verify(installedCopy(install));
-        if (install.agent === "kilo" && fs10.existsSync(next + ".json")) fs10.renameSync(next + ".json", install.dir + ".json");
+        if (install.agent === "kilo" && fs11.existsSync(next + ".json")) fs11.renameSync(next + ".json", install.dir + ".json");
       });
     }
     return { ok: true, output: "installed " + pkg.version };
   } finally {
-    fs10.rmSync(stage, { recursive: true, force: true });
+    fs11.rmSync(stage, { recursive: true, force: true });
   }
 }
 async function updateInstall(install, target) {

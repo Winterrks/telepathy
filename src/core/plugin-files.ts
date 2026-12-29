@@ -13,7 +13,9 @@ export interface InstallResult {
 export const errorText = (err: unknown) => err instanceof Error ? err.message : String(err);
 
 export function installedCopy(previous: Install, installs = installsInScope()): Install | undefined {
-  const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace);
+  // Both WorkBuddy apps can have a copy: the one this replaces is in the same config folder.
+  const app = (i: Install) => i.agent === 'workbuddy' ? path.resolve(i.dir).split(path.join('plugins', 'cache'))[0] : '';
+  const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace && app(i) === app(previous));
   return candidates.find((i) => path.resolve(i.dir) === path.resolve(previous.dir)) ??
     (candidates.length === 1 ? candidates[0] : undefined);
 }
@@ -83,6 +85,8 @@ function managed(install: Install): 'fixed' | 'versions' | undefined {
   const parent = path.dirname(dir);
   if (agent === 'devin' && /telepathy/i.test(path.basename(parent))) return 'versions';
   if (agent === 'codex' && path.basename(parent) === 'telepathy') return 'versions';
+  if ((agent === 'codebuddy' || agent === 'workbuddy') && path.basename(parent) === 'telepathy' &&
+      path.basename(path.dirname(path.dirname(parent))) === 'cache') return 'versions';
   if (agent === 'claude') {
     const cache = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'plugins', 'cache');
     if (path.basename(parent) === 'telepathy' && path.dirname(path.dirname(parent)) === cache) return 'versions';

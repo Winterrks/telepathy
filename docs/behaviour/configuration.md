@@ -14,6 +14,7 @@ Others, each described where it applies:
 | Variable | Effect |
 |---|---|
 | `TELEPATHY_ORGANIZE_HISTORY` | `0` disables native grouping and archiving on new ACP conversations. Takes precedence over `telepathy config organize-history on`. Configure the separate retention check with `telepathy config cleanup-days off`. See [Session history](history.md) |
+| `TELEPATHY_CHANNEL_LAND_MS` | How long an idle CodeBuddy Code session may take to show a channel message before its hooks take over. Default 10 seconds ([CodeBuddy Code](agents/codebuddy.md)) |
 | `TELEPATHY_WEB_AUTOSTART` | Set to `0` to opt a process out of automatic [dashboard](console.md#when-the-dashboard-runs) startup. `telepathy web` still opens it on demand. |
 | `TELEPATHY_WEB_IDLE_MS` | How long the dashboard stays up without requests once no Telepathy process remains. Default 30 minutes. |
 | `TELEPATHY_OPTIONS_TIMEOUT_MS` | Time allowed for each ACP adapter to return its model choices. Default 8 seconds |
@@ -44,7 +45,7 @@ A few best-effort lookups use files that aren't documented interfaces; if the fi
 gracefully: display names come from Claude's and Codex's session files, falling back to the folder name; a Codex
 row's busy/idle status comes from the end of its thread log; whether Codex approved telepathy's hooks comes from the
 `[hooks.state."telepathy@…"]` table names in Codex's `config.toml` (only those names are used); `codex queue` and `thread/queue/delete` are marked
-experimental in Codex's app-server protocol, and plugin monitors are an experimental Claude Code plugin component.
+experimental in Codex's app-server protocol; what the user typed or stopped in a WorkBuddy task comes from the app's `user-display` folder and `daemon.log`; and plugin monitors are an experimental Claude Code plugin component.
 
 ## A webhook wake
 

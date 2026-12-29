@@ -13,6 +13,7 @@ import {
 import { findInstalls, outsideIsolatedHome } from '../core/installs.ts';
 import { installKimiPlugin } from '../core/kimi-plugin.ts';
 import { runHarnessCommand } from '../update-all.ts';
+import { buddyFailed, RESTART_WORKBUDDY, workbuddyApps, workbuddyStep } from '../core/workbuddy-cli.ts';
 import { detectedHarnesses, harnessByAgent, harnesses, OPENCODE_SPEC, REPO, type CommandStep, type Harness } from './harnesses.ts';
 
 export function parseOnly(value: string | undefined): Agent[] | undefined {
@@ -87,7 +88,24 @@ export function describeInstall(harness: Harness): string {
   if (plan.kind === 'kimi') {
     return `download the latest release into ~/.kimi-code/plugins/managed/telepathy and list it in installed.json, as \`/plugins install ${REPO}\` does in a Kimi Code session`;
   }
+  if (plan.kind === 'workbuddy') {
+    return "add the telepathy marketplace and install telepathy@telepathy with the CLI inside the WorkBuddy app. " + RESTART_WORKBUDDY;
+  }
   return plan.instructions;
+}
+
+/** Both WorkBuddy apps, when a Mac has both, each with its own config folder. */
+async function installWorkbuddy(): Promise<InstallOutcome> {
+  const apps = workbuddyApps();
+  if (!apps.length) return { ok: false, text: 'failed: the WorkBuddy app was not found in Applications' };
+  for (const app of apps) {
+    const result = await runSteps([
+      workbuddyStep(app, ['plugin', 'marketplace', 'add', 'Winterrks/telepathy']),
+      { ...workbuddyStep(app, ['plugin', 'install', 'telepathy@telepathy', '--scope', 'user']), failed: buddyFailed },
+    ]);
+    if (!result.ok) return { ok: false, text: `failed: ${lastLine(result.output) ?? 'failed'}` };
+  }
+  return { ok: true, text: 'installed', todo: RESTART_WORKBUDDY };
 }
 
 export interface InstallOutcome {
@@ -117,6 +135,7 @@ export async function installHarness(harness: Harness, log: (line: string) => vo
     const result = await installKimiPlugin();
     return { ok: result.ok, text: result.ok ? result.output : `failed: ${result.output}` };
   }
+  if (plan.kind === 'workbuddy') return installWorkbuddy();
   const result = await runSteps(plan.steps);
   if (!result.ok) return { ok: false, text: `failed: ${lastLine(result.output) ?? 'failed'}` };
   if (harness.agent === 'antigravity') enableSidecarIfInScope(log);
@@ -161,7 +180,8 @@ export async function installAll(
     const outcome = await installHarness(harness, log);
     if (!outcome.ok) failed = true;
     const note = harness.install.kind === 'commands' ? harness.install.note : undefined;
-    log(`- ${label}: ${outcome.todo && outcome.text === 'not installed' ? outcome.todo : `${outcome.text}${outcome.ok && note ? `. ${note}` : ''}`}`);
+    const next = note ?? (harness.agent === 'workbuddy' ? outcome.todo : undefined);
+    log(`- ${label}: ${outcome.todo && outcome.text === 'not installed' ? outcome.todo : `${outcome.text}${outcome.ok && next ? `. ${next}` : ''}`}`);
   }
   removeLegacyGemini(options, log);
   return failed ? 1 : 0;

@@ -1,3 +1,4 @@
+import { cannotWake } from './workbuddy.ts';
 import { agentSpec } from './agents.ts';
 import { crossSessionInbound, readClaudeSocket } from './claude-socket.ts';
 import { type Peer, peerRef, sameStableName } from './peers.ts';
@@ -56,6 +57,10 @@ export function deliveryHint(peer: Peer): string | undefined {
   }
   if (peer.agent === 'grok') {
     return 'no listener: Grok Bot receives via wait_for_messages; Grok Build via its monitor or next turn';
+  }
+  if (peer.agent === 'workbuddy') {
+    const asleep = cannotWake(peer);
+    return asleep ? `can't be woken: ${asleep}` : 'sees messages after its next tool call';
   }
   if (agentSpec(peer.agent).nextTurnHook && peer.hookRan) return 'sees messages at its next turn';
   return 'no listener: it reads messages only via read_messages';

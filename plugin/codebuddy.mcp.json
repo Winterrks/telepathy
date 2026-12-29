@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "telepathy": {
+      "command": "node",
+      "args": [
+        "${CODEBUDDY_PLUGIN_ROOT}/dist/server.mjs",
+        "--agent",
+        "codebuddy"
+      ]
+    }
+  }
+}

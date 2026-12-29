@@ -256,9 +256,9 @@ textarea::placeholder { color: var(--dim) }
 
 // src/web/server.ts
 import crypto9 from "node:crypto";
-import fs21 from "node:fs";
+import fs22 from "node:fs";
 import http from "node:http";
-import path21 from "node:path";
+import path22 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/paths.ts
@@ -338,7 +338,10 @@ var AGENT_IDS = [
   "antigravity",
   "hermes",
   "openclaw",
-  "pi"
+  "pi",
+  // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
+  "workbuddy",
+  "codebuddy"
 ];
 var SPECS = {
   // Its plugin monitor wakes interactive CLI sessions; the hooks cover sessions without one (the Claude app's Code
@@ -385,6 +388,23 @@ var SPECS = {
   antigravity: { id: "antigravity", label: "Antigravity", names: ["agy", "antigravity"], nextTurnHook: true },
   hermes: { id: "hermes", label: "Hermes Agent", names: ["hermes"], script: /(^|[\s/])hermes(\s|$)/ },
   openclaw: { id: "openclaw", label: "OpenClaw", names: ["openclaw"], script: /(^|[\s/])openclaw(\.mjs|\.js)?(\s|$)/ },
+  // Tencent's desktop app, international (`WorkBuddy AI.app`) and mainland (`WorkBuddy.app`). One Electron process
+  // runs every task, so a session is a task, never a process.
+  workbuddy: {
+    id: "workbuddy",
+    label: "WorkBuddy",
+    exe: /\/WorkBuddy[^/]*\.app\/Contents\/MacOS\/[^/]+$/,
+    env: ["WORKBUDDY_STARTUP_PID"],
+    nextTurnHook: true
+  },
+  codebuddy: {
+    id: "codebuddy",
+    label: "CodeBuddy Code",
+    names: ["codebuddy", "cbc"],
+    script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+    env: ["CODEBUDDY_PLUGIN_ROOT"],
+    nextTurnHook: true
+  },
   pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
 };
 var agentSpec = (agent) => SPECS[agent];
@@ -401,6 +421,8 @@ var SESSION_MARKERS = [
   "OPENCODE",
   "TELEPATHY_AGENT_PID",
   "TELEPATHY_NAME",
+  "CODEBUDDY_SESSION_ID",
+  "CODEBUDDY_PROJECT_DIR",
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
 ];
 
@@ -1123,7 +1145,7 @@ function isPeerAlive(peer, now = Date.now()) {
     if (pid <= 1) return false;
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
     if (!isStillSameProcess(pid, started)) return false;
-    if (peer.agent === "opencode" || peer.agent === "kilo") return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
+    if (peer.agent === "opencode" || peer.agent === "kilo" || peer.agent === "workbuddy") return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }
   if (peer.pid <= 1) return false;
@@ -2335,6 +2357,7 @@ function searchHarnessTranscript(peer, marker) {
   if (peer.agent === "opencode" || peer.agent === "kilo") return opencodeTranscript(marker);
   if (peer.agent === "antigravity") return antigravityTranscript(peer, marker);
   if (peer.agent === "copilot" && peer.sessionId) return copilotTranscript(peer, marker);
+  if (peer.agent === "workbuddy" || peer.agent === "codebuddy") return reportedTranscript(peer, marker);
   return { located: false, found: false };
 }
 function copilotTranscript(peer, marker) {
@@ -2345,6 +2368,11 @@ function copilotTranscript(peer, marker) {
   const existing = [...files].filter((file) => fs11.existsSync(file));
   if (!existing.length) return { located: false, found: false };
   return { located: true, found: existing.some((file) => copilotLogHasMarker(file, marker)) };
+}
+function reportedTranscript(peer, marker) {
+  const file = readSession(peer.id)?.transcriptPath;
+  if (!file || !fs11.existsSync(file)) return { located: false, found: false };
+  return { located: true, found: fileHas(file, marker) };
 }
 function claudeTranscript(peer, marker) {
   if (!peer.sessionId) return { located: false, found: false };
@@ -2611,6 +2639,9 @@ async function confirmDelivery(peer, message, routeStatus) {
 import { execFile as execFile2 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
 
+// src/core/workbuddy-cli.ts
+var buddyFailed = (output) => /✘|Authentication required|is not installed|not found|^\s*(Error|Failed)\b/m.test(output);
+
 // src/cli/harnesses.ts
 var REPO = "https://github.com/Winterrks/telepathy";
 var OPENCODE_SPEC = `telepathy@git+${REPO}.git`;
@@ -2758,6 +2789,28 @@ var HARNESSES = [
     install: { kind: "kimi" }
   },
   {
+    agent: "codebuddy",
+    bins: ["codebuddy", "cbc"],
+    passthroughBin: "codebuddy",
+    defaultMode: "acp",
+    acp: { bin: "codebuddy", fallbacks: ["cbc"], args: ["--acp"], adapter: false },
+    install: {
+      kind: "commands",
+      steps: [
+        { cmd: "codebuddy", args: ["plugin", "marketplace", "add", "Winterrks/telepathy"] },
+        { cmd: "codebuddy", args: ["plugin", "install", "telepathy@telepathy"], failed: buddyFailed }
+      ]
+    }
+  },
+  {
+    // A desktop app: it has no command to run and no ACP mode. Setup and update still cover it.
+    agent: "workbuddy",
+    bins: ["workbuddy"],
+    defaultMode: "passthrough",
+    deliveryNote: "WorkBuddy is a desktop app: open it, and its tasks are reachable through the plugin.",
+    install: { kind: "workbuddy" }
+  },
+  {
     agent: "hermes",
     bins: ["hermes"],
     passthroughBin: "hermes",
@@ -2883,13 +2936,13 @@ async function control(entry, command) {
 }
 
 // src/agent/console.ts
-import fs19 from "node:fs";
+import fs20 from "node:fs";
 
 // src/core/deliver.ts
 import crypto8 from "node:crypto";
-import fs16 from "node:fs";
+import fs17 from "node:fs";
 import os8 from "node:os";
-import path17 from "node:path";
+import path18 from "node:path";
 
 // src/core/claude-socket.ts
 import fs14 from "node:fs";
@@ -2955,11 +3008,22 @@ async function flushClaudeSocket(id) {
   return "idle";
 }
 
-// src/core/status.ts
+// src/core/workbuddy.ts
+import fs15 from "node:fs";
 import path15 from "node:path";
+var offFile = (sessionId) => path15.join(stateDir(), "waiter-off", `${sessionToken(sessionId) ?? "none"}.json`);
+var waiterOn = (sessionId) => !!sessionId && !fs15.existsSync(offFile(sessionId));
+function cannotWake(peer) {
+  if (peer.agent !== "workbuddy" || peer.hasListener || fs15.existsSync(path15.join(peerDir(peer.id), "hosted.json"))) return void 0;
+  if (readJson(path15.join(peerDir(peer.id), "status.json"))?.status !== "idle") return void 0;
+  return waiterOn(peer.sessionId) ? "its turn was stopped or its task closed, so nothing waits there until its user's next prompt" : "waiting for messages is turned off in that task (set_waiter)";
+}
+
+// src/core/status.ts
+import path16 from "node:path";
 var OWN_SOURCE = ["claude", "codex", "opencode", "kilo"];
 var statusFromHooks = (agent) => !OWN_SOURCE.includes(agent);
-var statusFile = (id) => path15.join(peerDir(id), "status.json");
+var statusFile = (id) => path16.join(peerDir(id), "status.json");
 function recorded(id) {
   const record = readJson(statusFile(id));
   const at = record ? Date.parse(record.at) : Number.NaN;
@@ -2967,7 +3031,7 @@ function recorded(id) {
 }
 var CLAUDE_STATUSES = ["busy", "shell", "idle", "waiting"];
 function claudeStatus(pid) {
-  const record = readJson(path15.join(claudeConfigDir(), "sessions", `${pid}.json`));
+  const record = readJson(path16.join(claudeConfigDir(), "sessions", `${pid}.json`));
   if (typeof record?.status !== "string" || !CLAUDE_STATUSES.includes(record.status)) return void 0;
   let status = record.status;
   if (status === "shell" && shellIsTelepathyMonitorOnly(descendantCommands(pid))) status = "idle";
@@ -3036,7 +3100,7 @@ function codexStatus(peer) {
 function peerStatus(peer) {
   if (peer.agent === "claude") return claudeStatus(peer.pid);
   if (peer.agent === "codex") {
-    const hosted = readJson(path15.join(peerDir(peer.id), "hosted.json"));
+    const hosted = readJson(path16.join(peerDir(peer.id), "hosted.json"));
     const own = typeof hosted?.parent === "string" ? recorded(peer.id) : void 0;
     return own ?? codexStatus(peer);
   }
@@ -3069,14 +3133,14 @@ function open(key, aad, sealed) {
 
 // src/bridge/state.ts
 import crypto7 from "node:crypto";
-import fs15 from "node:fs";
+import fs16 from "node:fs";
 import os7 from "node:os";
-import path16 from "node:path";
-var bridgeDir = () => path16.join(stateDir(), "bridge");
-var deviceFile = () => path16.join(bridgeDir(), "device.json");
-var trustedFile = () => path16.join(bridgeDir(), "trusted.json");
-var remoteFile = () => path16.join(bridgeDir(), "remote.json");
-var daemonFile = () => path16.join(bridgeDir(), "daemon.json");
+import path17 from "node:path";
+var bridgeDir = () => path17.join(stateDir(), "bridge");
+var deviceFile = () => path17.join(bridgeDir(), "device.json");
+var trustedFile = () => path17.join(bridgeDir(), "trusted.json");
+var remoteFile = () => path17.join(bridgeDir(), "remote.json");
+var daemonFile = () => path17.join(bridgeDir(), "daemon.json");
 function bridgeAlive() {
   const record = readJson(daemonFile());
   if (typeof record?.pid !== "number") return false;
@@ -3106,10 +3170,10 @@ function trustedDevices() {
   return readJson(trustedFile()) ?? {};
 }
 function writeSecret(file, value) {
-  ensureDir(path16.dirname(file));
+  ensureDir(path17.dirname(file));
   writeJsonAtomic(file, value);
   try {
-    fs15.chmodSync(file, 384);
+    fs16.chmodSync(file, 384);
   } catch {
   }
 }
@@ -3125,32 +3189,32 @@ function knownDevices() {
 
 // src/bridge/client.ts
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path22, from, to) => `req ${path22} ${from}->${to}`;
-var responseAad = (path22, from, to, nonce) => `res ${path22} ${from}->${to} ${nonce}`;
+var requestAad = (path23, from, to) => `req ${path23} ${from}->${to}`;
+var responseAad = (path23, from, to, nonce) => `res ${path23} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path22, body, timeoutMs, signal) {
+async function call(target, path23, body, timeoutMs, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path22, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path23, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path22);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path23);
   const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path22}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path23}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path22, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path23, wire, timeoutMs: Math.max(1e3, timeoutMs - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply.error) throw Object.assign(new Error(reply.error), reverse && reply.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path22, self.id, target.id, wire.sealed.n), reply.sealed);
+    return open(key, responseAad(path23, self.id, target.id, wire.sealed.n), reply.sealed);
   }
   return reply.body;
 }
@@ -3168,7 +3232,7 @@ var RATE_MAX_PER_RECIPIENT = 20;
 function socketWaitMs() {
   return envDurationMs("TELEPATHY_SOCKET_WAIT_MS", 1500);
 }
-var sentLogFile = (selfId) => path17.join(peerDir(selfId), "sent-log.json");
+var sentLogFile = (selfId) => path18.join(peerDir(selfId), "sent-log.json");
 function checkRate(selfId, toId, body) {
   const now = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now - e.at < RATE_WINDOW_MS);
@@ -3188,11 +3252,11 @@ function recordSent(selfId, toId, body) {
   log.push({ to: toId, hash: crypto8.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now });
   writeJsonAtomic(sentLogFile(selfId), log);
 }
-var stillPending = (peerId2, messageId) => fs16.existsSync(path17.join(inboxDir(peerId2), `${messageId}.json`));
+var stillPending = (peerId2, messageId) => fs17.existsSync(path18.join(inboxDir(peerId2), `${messageId}.json`));
 async function deliverLocal(from, to, body, self, extra = {}) {
   const peers = listPeers().filter((p) => p.id !== self?.id);
   let resolved = resolvePeer(to, peers);
-  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs16.existsSync(path17.join(peerDir(to), "hosted.json")))) {
+  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs17.existsSync(path18.join(peerDir(to), "hosted.json")))) {
     return { ok: false, error: "The addressed ACP host is no longer available." };
   }
   if ("error" in resolved) {
@@ -3208,7 +3272,7 @@ async function deliverLocal(from, to, body, self, extra = {}) {
   if (limited) return { ok: false, error: limited };
   const senderId = self?.id ?? from.id;
   if (senderId && !extra.kind && hostedParent(senderId) === recipient.address) {
-    writeJsonAtomic(path17.join(peerDir(senderId), "parent-report.json"), { body, at: (/* @__PURE__ */ new Date()).toISOString() });
+    writeJsonAtomic(path18.join(peerDir(senderId), "parent-report.json"), { body, at: (/* @__PURE__ */ new Date()).toISOString() });
     const message2 = {
       id: newMessageId(),
       from,
@@ -3247,6 +3311,10 @@ async function deliverLocal(from, to, body, self, extra = {}) {
       error: `Message failed: ${peerRef(recipient)} is offline (session not running). Nothing was left in its inbox.`
     };
   }
+  const asleep = cannotWake(recipient);
+  if (asleep) {
+    return { ok: false, error: `Message failed: ${peerRef(recipient)} can't be woken: ${asleep}. Nothing was left in its inbox.` };
+  }
   if (recipient.agent === "codex" && peerStatus(recipient)?.status === "interrupted") {
     return {
       ok: false,
@@ -3270,7 +3338,7 @@ async function deliverLocal(from, to, body, self, extra = {}) {
   };
 }
 async function routeDelivery(recipient, message) {
-  if (fs16.existsSync(path17.join(peerDir(recipient.id), "hosted.json"))) return routeInbox(recipient, message);
+  if (fs17.existsSync(path18.join(peerDir(recipient.id), "hosted.json"))) return routeInbox(recipient, message);
   if (recipient.agent === "codex") return routeCodex(recipient, message);
   return routeInbox(recipient, message);
 }
@@ -3323,7 +3391,7 @@ function steerLandMs() {
   return envDurationMs("TELEPATHY_CODEX_STEER_LAND_MS", 5e3);
 }
 async function steerCodexTurn(recipient, message) {
-  const home = recipient.codexHome || process.env.CODEX_HOME || path17.join(os8.homedir(), ".codex");
+  const home = recipient.codexHome || process.env.CODEX_HOME || path18.join(os8.homedir(), ".codex");
   const thread = recipient.sessionId;
   const turn = codexRunningTurn(home, thread);
   const landed = turn ? rolloutWatch(home, thread) : void 0;
@@ -3483,16 +3551,16 @@ function wakeStatus(recipient, base, wake) {
 }
 
 // src/agent/tools.ts
-import fs18 from "node:fs";
-import path19 from "node:path";
+import fs19 from "node:fs";
+import path20 from "node:path";
 
 // src/web/launch.ts
-import fs17 from "node:fs";
-import path18 from "node:path";
-var webDir = () => path18.join(stateDir(), "web");
-var webFile = () => path18.join(webDir(), "server.json");
-var pauseFile = () => path18.join(webDir(), "paused.json");
-var webPaused = () => fs17.existsSync(pauseFile());
+import fs18 from "node:fs";
+import path19 from "node:path";
+var webDir = () => path19.join(stateDir(), "web");
+var webFile = () => path19.join(webDir(), "server.json");
+var pauseFile = () => path19.join(webDir(), "paused.json");
+var webPaused = () => fs18.existsSync(pauseFile());
 var pauseWeb = () => writeJsonAtomic(pauseFile(), { at: (/* @__PURE__ */ new Date()).toISOString() });
 var origin = (host) => `http://127.0.0.1:${host.port}`;
 function running() {
@@ -3520,7 +3588,7 @@ async function takeOverWeb() {
     signal: AbortSignal.timeout(3e3)
   });
   if (!response.ok || !(await response.json()).ok) throw new Error("Dashboard handoff failed.");
-  if (!previous.version) fs17.rmSync(pauseFile(), { force: true });
+  if (!previous.version) fs18.rmSync(pauseFile(), { force: true });
   return previous;
 }
 
@@ -3528,12 +3596,12 @@ async function takeOverWeb() {
 function openPermission(dir) {
   let names;
   try {
-    names = fs18.readdirSync(permissionsDir(dir));
+    names = fs19.readdirSync(permissionsDir(dir));
   } catch {
     return void 0;
   }
-  return names.filter((name) => name.endsWith(".json") && !name.endsWith(".answer.json")).map((name) => readJson(path19.join(permissionsDir(dir), name))).filter(
-    (request) => !!request && PERMISSION_ID.test(request.id) && !fs18.existsSync(permissionAnswerFile(dir, request.id)) && Date.now() - Date.parse(request.at) < permissionWaitMs()
+  return names.filter((name) => name.endsWith(".json") && !name.endsWith(".answer.json")).map((name) => readJson(path20.join(permissionsDir(dir), name))).filter(
+    (request) => !!request && PERMISSION_ID.test(request.id) && !fs19.existsSync(permissionAnswerFile(dir, request.id)) && Date.now() - Date.parse(request.at) < permissionWaitMs()
   ).sort((a, b) => a.at.localeCompare(b.at))[0];
 }
 
@@ -3550,7 +3618,7 @@ function sessionRow(entry) {
   const { dir, spec, state } = entry;
   let updatedAt = Date.parse(spec.createdAt);
   try {
-    updatedAt = fs19.statSync(transcriptFile(dir)).mtimeMs;
+    updatedAt = fs20.statSync(transcriptFile(dir)).mtimeMs;
   } catch {
   }
   const offer = state?.control && liveSettings(dir)?.offer;
@@ -3583,18 +3651,18 @@ function transcriptPart(dir, range) {
   if (before !== void 0 && after !== void 0) throw new Error("Specify a single transcript position.");
   let fd;
   try {
-    fd = fs19.openSync(transcriptFile(dir), fs19.constants.O_RDONLY | (fs19.constants.O_NOFOLLOW ?? 0));
+    fd = fs20.openSync(transcriptFile(dir), fs20.constants.O_RDONLY | (fs20.constants.O_NOFOLLOW ?? 0));
   } catch (e) {
     if (e.code === "ENOENT") return { start: 0, end: 0, size: 0, text: "" };
     throw new Error("Cannot open this transcript.");
   }
   try {
-    const { size } = fs19.fstatSync(fd);
+    const { size } = fs20.fstatSync(fd);
     const start = after !== void 0 && after <= size ? after : Math.max(0, Math.min(before ?? size, size) - PAGE);
     const end = Math.min(before ?? size, size, start + PAGE);
     if (end <= start) return { start, end: start, size, text: "" };
     const buf = Buffer.alloc(Math.min(size - start, end - start + 1));
-    const read = fs19.readSync(fd, buf, 0, buf.length, start);
+    const read = fs20.readSync(fd, buf, 0, buf.length, start);
     let lo = 0, hi = Math.min(end - start, read);
     if (after === void 0 || after > size) {
       while (lo < hi && (buf[lo] & 192) === 128) lo++;
@@ -3602,7 +3670,7 @@ function transcriptPart(dir, range) {
     while (hi > lo && hi < read && (buf[hi] & 192) === 128) hi--;
     return { start: start + lo, end: start + hi, size, text: buf.toString("utf8", lo, hi) };
   } finally {
-    fs19.closeSync(fd);
+    fs20.closeSync(fd);
   }
 }
 function sessionView(entry, range) {
@@ -3692,21 +3760,21 @@ async function sendCommand(id, command) {
 }
 
 // src/web/runtime.ts
-import fs20 from "node:fs";
-import path20 from "node:path";
-var ownerDir = () => path20.join(webDir(), "owners");
+import fs21 from "node:fs";
+import path21 from "node:path";
+var ownerDir = () => path21.join(webDir(), "owners");
 function hasWebOwners() {
   const dir = ownerDir();
   let names;
   try {
-    names = fs20.readdirSync(dir);
+    names = fs21.readdirSync(dir);
   } catch {
     return bridgeAlive();
   }
   let live = false;
   for (const name of names) {
     if (!/^\d+-[0-9a-f-]+\.json$/.test(name)) continue;
-    const file = path20.join(dir, name);
+    const file = path21.join(dir, name);
     const owner = readJson(file);
     if (!owner) continue;
     if (isAlive(owner.pid)) {
@@ -3717,7 +3785,7 @@ function hasWebOwners() {
       }
     }
     try {
-      fs20.unlinkSync(file);
+      fs21.unlinkSync(file);
     } catch {
     }
   }
@@ -3727,11 +3795,11 @@ function hasWebOwners() {
 // src/web/server.ts
 async function assets() {
   if (typeof define_TELEPATHY_WEB_default !== "undefined") return define_TELEPATHY_WEB_default;
-  const here = path21.dirname(fileURLToPath(import.meta.url));
-  const read = (file) => fs21.readFileSync(path21.join(here, file), "utf8");
+  const here = path22.dirname(fileURLToPath(import.meta.url));
+  const read = (file) => fs22.readFileSync(path22.join(here, file), "utf8");
   const esbuild = "esbuild";
   const { build } = await import(esbuild);
-  const app = await build({ entryPoints: [path21.join(here, "client.ts")], bundle: true, write: false, target: "es2022" });
+  const app = await build({ entryPoints: [path22.join(here, "client.ts")], bundle: true, write: false, target: "es2022" });
   return {
     "/": ["text/html", read("index.html")],
     "/style.css": ["text/css", read("style.css")],
@@ -3823,7 +3891,7 @@ async function serveWeb() {
     }
   });
   const shutdown = () => {
-    if (readJson(webFile())?.pid === host.pid) fs21.rmSync(webFile(), { force: true });
+    if (readJson(webFile())?.pid === host.pid) fs22.rmSync(webFile(), { force: true });
     server.close();
     server.closeIdleConnections();
   };

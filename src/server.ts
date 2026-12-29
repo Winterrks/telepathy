@@ -43,6 +43,8 @@ import {
   type ToolResult,
 } from './core/tools.ts';
 import { attachGrokDelivery } from './grok-delivery.ts';
+import { attachCodebuddyChannel, CHANNEL_CAPABILITY } from './codebuddy-channel.ts';
+import { setWaiter } from './core/workbuddy.ts';
 import { answerChild, listOptionsTool, setChildPermissions, setModelTool, startChild, stopChild } from './agent/commands.ts';
 import { installedTaskHarnesses } from './agent/task.ts';
 import { answerTaskRequest, clientTakesTasks, continueAgentTask, openFollowTask, startAgentTask } from './agent/mcp-tasks.ts';
@@ -61,6 +63,9 @@ const argv = process.argv.slice(2);
 const flag = (name: string) => argvFlag(argv, name);
 const { agent, pid: agentPid } = findAgent(parseAgent(flag('--agent')));
 
+/** Codex's daemon and WorkBuddy run many sessions in one process, so the process says nothing about which one this is. */
+const hostsManySessions = agent === 'codex' || agent === 'workbuddy';
+
 /**
  * Where the session works, if the server's cwd says so. Some agents (Codex, Kimi Code, Antigravity) start
  * plugin MCP servers in the plugin's own directory, which says nothing about the session.
@@ -71,7 +76,7 @@ function sessionCwd(): string | undefined {
   const declaredRoots = Object.entries(process.env)
     .filter(([name, value]) => name.endsWith('PLUGIN_ROOT') && value)
     .map(([, value]) => path.resolve(value as string));
-  if (agent === 'codex' || cwd === pluginRoot || cwd.startsWith(pluginRoot + path.sep) || declaredRoots.includes(cwd)) {
+  if (hostsManySessions || cwd === pluginRoot || cwd.startsWith(pluginRoot + path.sep) || declaredRoots.includes(cwd)) {
     return undefined;
   }
   return cwd;
@@ -114,7 +119,7 @@ function pollCopilotResume(): void {
 }
 pollCopilotResume();
 const selfId = boundId();
-if (agent !== 'codex' && isDeliveryOwner(selfId, agentPid)) {
+if (!hostsManySessions && isDeliveryOwner(selfId, agentPid)) {
   registerPresence(agent, agentPid, { cwd: sessionCwd() }, selfId);
   registerStableName(agent, selfId, flag('--name'));
 }
@@ -132,6 +137,7 @@ armClaudeSocket(selfId);
 // The SessionStart hook may link this process after the server has started.
 let activeId = selfId;
 const relink = setInterval(() => {
+  if (agent === 'workbuddy') return;
   if (!copilotResumeSettled && Date.now() < copilotResumeUntil) pollCopilotResume();
   else copilotResumeSettled = true;
   const id = boundId();
@@ -163,6 +169,7 @@ const presenceFor = new Set<string>();
  * the hook isn't approved yet.
  */
 function selfIdFor(meta: Record<string, unknown> | undefined): string {
+  if (agent === 'workbuddy') return workbuddyIdFor(meta);
   if (agent !== 'codex') return boundId();
   let thread = [meta?.threadId, meta?.sessionId].find((v): v is string => typeof v === 'string' && v.length > 0);
   if (!thread) {
@@ -181,6 +188,18 @@ function selfIdFor(meta: Record<string, unknown> | undefined): string {
   if (!existing) {
     registerSession(agent, agentPid, { sessionId: thread, source: 'meta', codexHome: defaultCodexHome() });
     debugLog('server', `learned codex thread ${thread} from tool-call _meta (keys: ${Object.keys(meta ?? {}).join(',')})`);
+  }
+  return id;
+}
+
+/** WorkBuddy names the task in every tool call; the hooks have registered it under the same id by then. */
+function workbuddyIdFor(meta: Record<string, unknown> | undefined): string {
+  const task = meta?.['workbuddy.ai/conversationId'];
+  const sessionId = typeof task === 'string' && task ? task : undefined;
+  const id = sessionPeerId(agent, agentPid, sessionId);
+  if (sessionId && !presenceFor.has(id)) {
+    registerPresence(agent, agentPid, {}, id);
+    presenceFor.add(id);
   }
   return id;
 }
@@ -226,7 +245,10 @@ const server = new McpServer(
   {
     // Grok Bot has no host-owned wake. Logging and resource updates are a best-effort side channel;
     // wait_for_messages, registered below, is what actually returns the message.
-    capabilities: agent === 'grok' ? { tools: {}, resources: { subscribe: true }, logging: {} } : { tools: {} },
+    capabilities:
+      agent === 'grok'
+        ? { tools: {}, resources: { subscribe: true }, logging: {} }
+        : { tools: {}, ...(agent === 'codebuddy' ? { experimental: CHANNEL_CAPABILITY } : {}) },
     // Claude Code keeps these in its system prompt; Codex shows them with the tools. The full guide is the
     // using-telepathy skill, loaded on demand.
     instructions: guideText(agent, {
@@ -380,6 +402,30 @@ server.registerTool(
     return followAgain(self, args.agent, ctx, () => setChildPermissions(self, args));
   },
 );
+
+if (agent === 'workbuddy') {
+  server.registerTool(
+    'set_waiter',
+    {
+      title: TOOLS.set_waiter.title,
+      description: TOOLS.set_waiter.description,
+      inputSchema: z.object(TOOLS.set_waiter.args),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ on }, ctx) => {
+      const session = readSession(selfIdFor(ctx.mcpReq._meta));
+      if (!session?.sessionId) return text({ text: "WorkBuddy didn't say which task this is, so nothing was changed.", isError: true });
+      setWaiter(session.sessionId, on);
+      return text({
+        text: on
+          ? 'Waiting is on: after each turn this task waits, and a message from another session starts the next turn.'
+          : "Waiting is off: this task now ends its turns normally. While it is idle a message can't wake it, and its sender is told so.",
+      });
+    },
+  );
+}
+
+if (agent === 'codebuddy') attachCodebuddyChannel(server, boundId, agentPid);
 
 if (agent === 'grok') {
   // Overlapping waits share one listener registration. The last one to finish clears it.

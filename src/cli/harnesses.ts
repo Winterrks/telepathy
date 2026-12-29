@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { agentLabel, isAgent, type Agent } from '../core/agents.ts';
+import { buddyFailed, workbuddyApps } from '../core/workbuddy-cli.ts';
 
 /** GitHub repo the harness install commands fetch. OpenCode's package name stays `telepathy`. */
 export const REPO = 'https://github.com/Winterrks/telepathy';
@@ -10,6 +11,9 @@ export const OPENCODE_SPEC = `telepathy@git+${REPO}.git`;
 export interface CommandStep {
   cmd: string;
   args: string[];
+  env?: Record<string, string>;
+  /** For a program that exits 0 although its output says it failed. */
+  failed?: (output: string) => boolean;
 }
 
 export type InstallPlan =
@@ -17,6 +21,8 @@ export type InstallPlan =
   | { kind: 'kilo-config' }
   /** Kimi Code has no plugin subcommand. Telepathy does what its `/plugins install` does (src/core/kimi-plugin.ts). */
   | { kind: 'kimi' }
+  /** WorkBuddy's app carries the CLI that manages its plugins (src/core/workbuddy-cli.ts). */
+  | { kind: 'workbuddy' }
   | { kind: 'manual'; instructions: string }
   | { kind: 'none'; instructions: string };
 
@@ -198,6 +204,28 @@ const HARNESSES: Harness[] = [
     install: { kind: 'kimi' },
   },
   {
+    agent: 'codebuddy',
+    bins: ['codebuddy', 'cbc'],
+    passthroughBin: 'codebuddy',
+    defaultMode: 'acp',
+    acp: { bin: 'codebuddy', fallbacks: ['cbc'], args: ['--acp'], adapter: false },
+    install: {
+      kind: 'commands',
+      steps: [
+        { cmd: 'codebuddy', args: ['plugin', 'marketplace', 'add', 'Winterrks/telepathy'] },
+        { cmd: 'codebuddy', args: ['plugin', 'install', 'telepathy@telepathy'], failed: buddyFailed },
+      ],
+    },
+  },
+  {
+    // A desktop app: it has no command to run and no ACP mode. Setup and update still cover it.
+    agent: 'workbuddy',
+    bins: ['workbuddy'],
+    defaultMode: 'passthrough',
+    deliveryNote: 'WorkBuddy is a desktop app: open it, and its tasks are reachable through the plugin.',
+    install: { kind: 'workbuddy' },
+  },
+  {
     agent: 'hermes',
     bins: ['hermes'],
     passthroughBin: 'hermes',
@@ -261,6 +289,7 @@ export function onPath(cmd: string, env: NodeJS.ProcessEnv = process.env): boole
 
 /** The executable this machine has, or the preferred name when none is installed. */
 export function resolvedBin(harness: Harness, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (harness.agent === 'workbuddy') return workbuddyApps()[0]?.cli;
   return harness.bins.find((bin) => onPath(bin, env));
 }
 

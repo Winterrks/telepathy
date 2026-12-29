@@ -62,6 +62,7 @@ const MANIFESTS = [
   'plugin/.github/plugin/plugin.json',
   'plugin/.cursor-plugin/plugin.json',
   'plugin/.devin-plugin/plugin.json',
+  'plugin/.codebuddy-plugin/plugin.json',
   'qwen-extension.json',
   '.kimi-plugin/plugin.json',
 ];

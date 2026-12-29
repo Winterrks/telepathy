@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  Claude Code, Codex, OpenCode, Copilot CLI, Cursor, Grok, Devin, Antigravity, Kimi Code, Qwen Code and Kilo Code
-  sessions find each other, message each other and hand each other work, on one machine or across all your devices.
+  Claude Code, Codex, OpenCode, Copilot CLI, Cursor, Grok, Devin, Antigravity, Kimi Code, Qwen Code, Kilo Code,
+  WorkBuddy and CodeBuddy Code sessions find each other, message each other and hand each other work, on one machine or across all your devices.
 </p>
 
 <p align="center">
@@ -58,6 +58,8 @@ you already had open, then ask one agent about another:
 | [Antigravity](docs/behaviour/agents/antigravity.md) | `agy plugin install https://github.com/Winterrks/telepathy/tree/main/antigravity` |
 | [Cursor](docs/behaviour/agents/cursor.md) | `cursor-agent plugin marketplace add https://github.com/Winterrks/telepathy`, then install it from `/plugin` |
 | [Kimi Code](docs/behaviour/agents/kimi-code.md) | `/plugins install https://github.com/Winterrks/telepathy` in a Kimi Code session |
+| [WorkBuddy](docs/behaviour/agents/workbuddy.md) | `telepathy install --only workbuddy`, then quit and reopen the app |
+| [CodeBuddy Code](docs/behaviour/agents/codebuddy.md) | `codebuddy plugin marketplace add Winterrks/telepathy && codebuddy plugin install telepathy@telepathy` |
 
 You need Node.js 20 or newer. Each agent's page has its update command and its quirks.
 
@@ -151,6 +153,8 @@ connect a Grok Bot, and the bridge only talks to your own devices. [What leaves 
 | [Codex](docs/behaviour/agents/codex.md) | wakes it up, or reaches it after its next tool call when it's busy |
 | [OpenCode](docs/behaviour/agents/opencode.md) | wakes it up |
 | [Kilo Code](docs/behaviour/agents/kilo-code.md) | wakes it up |
+| [WorkBuddy](docs/behaviour/agents/workbuddy.md) | wakes a task up, or reaches it after its next tool call when it's busy |
+| [CodeBuddy Code](docs/behaviour/agents/codebuddy.md) | wakes it up, also in the middle of a turn |
 | [Grok](docs/behaviour/agents/grok.md) | wakes Grok Build up, or starts a Grok Bot routine run |
 | [Antigravity](docs/behaviour/agents/antigravity.md) | wakes the App up; the CLI sees it at its next turn |
 | [Copilot CLI](docs/behaviour/agents/copilot.md) | arrives at its next turn |

@@ -47,6 +47,8 @@ sessions that were already open.
 | **[Qwen Code](qwen-code.md)** | Next turn (hooks) | ✅ |
 | **[Cursor CLI](cursor.md)** | After its next tool call (hooks) | ✅ |
 | **[Kimi Code](kimi-code.md)** | Next turn (hooks) | Registers, hooks and tools ✅; no model run yet |
+| **[WorkBuddy](workbuddy.md)** | Wakes an idle task (its Stop hook waits); mid-turn, after its next tool call | ✅ international app, Code mode |
+| **[CodeBuddy Code](codebuddy.md)** | Wakes an idle session and mid-turn (MCP channel) | Headless with a stand-in model |
 
 - **Wakes an idle session:** the message starts a turn by itself, even while nobody is typing.
 - **Next turn:** the message reaches the model with the next prompt or after the next tool call, and if one arrives
@@ -77,6 +79,8 @@ Each agent installs telepathy its own way. If you use several agents, install it
 - [Antigravity](antigravity.md): the App, the CLI and the IDE
 - [Cursor](cursor.md)
 - [Kimi Code](kimi-code.md)
+- [WorkBuddy](workbuddy.md)
+- [CodeBuddy Code](codebuddy.md)
 
 To update every agent's copy at once, see [Updating every agent](../telepathy-command.md#updating-every-agent).
 

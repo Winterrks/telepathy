@@ -40,6 +40,7 @@ import { harnessAgentType } from './agent/task.ts';
 import { agentAddress, findChild } from './agent/tools.ts';
 import { childAddress, findRemoteChild } from './agent/remote.ts';
 import { hostAlive, readState } from './agent/spec.ts';
+import { personIsWaiting, waiterOn, waitForMessage, workbuddyConfigDir } from './core/workbuddy.ts';
 import { antigravitySurface, expandHomePath, type AntigravitySurface } from './core/antigravity.ts';
 
 /**
@@ -71,6 +72,8 @@ const firstString = (input: HookInput, fields: string[]): string | undefined =>
 const SESSION_ENV: Partial<Record<Agent, string>> = {
   // Copilot CLI exports this for the running session. See agents.ts.
   copilot: 'COPILOT_AGENT_SESSION_ID',
+  workbuddy: 'CODEBUDDY_SESSION_ID',
+  codebuddy: 'CODEBUDDY_SESSION_ID',
 };
 
 /** Agents that put the project directory in an environment variable rather than in the hook input. */
@@ -80,6 +83,8 @@ const PROJECT_DIR_ENV: Partial<Record<Agent, string>> = {
   copilot: 'COPILOT_PROJECT_DIR',
   grok: 'GROK_WORKSPACE_ROOT',
   qwen: 'QWEN_PROJECT_DIR',
+  workbuddy: 'CODEBUDDY_PROJECT_DIR',
+  codebuddy: 'CODEBUDDY_PROJECT_DIR',
 };
 
 /** Agents name the same hook inputs differently (`session_id`, `sessionId`, `conversationId`…). */
@@ -165,6 +170,8 @@ const SHAPES: Partial<Record<Agent, HookShape>> = {
   codex: { context: hookSpecificContext, turnEnd: blockStop },
   qwen: { context: hookSpecificContext, turnEnd: blockStop },
   devin: { context: hookSpecificContext, turnEnd: blockStop },
+  workbuddy: { context: hookSpecificContext, turnEnd: blockStop, sessionStart: (text) => hookSpecificContext(text, 'SessionStart') },
+  codebuddy: { context: hookSpecificContext, turnEnd: blockStop, sessionStart: (text) => hookSpecificContext(text, 'SessionStart') },
   grok: { context: hookSpecificContext, turnEnd: blockStop },
   copilot: {
     context: (text) => json({ additionalContext: text }),
@@ -213,11 +220,18 @@ function sessionStart(agent: Agent, agentPid: number, input: HookInput): void {
     codexHome: agent === 'codex' ? defaultCodexHome() : undefined,
     ...(agent === 'antigravity' ? antigravitySessionFields(input) : {}),
     ...(agent === 'copilot' ? copilotSessionFields(session.sessionId) : {}),
+    ...reportedTranscriptField(agent, input),
   });
   registerStableName(agent, id);
   if (agent === 'claude' && isDeliveryOwner(id, agentPid)) recordClaudeSocket(id, process.env, agentPid);
   if (statusFromHooks(agent)) writeStatus(id, 'idle');
   reply(SHAPES[agent]?.sessionStart?.(guideText(agent)));
+}
+
+/** CodeBuddy's engine (CodeBuddy Code, WorkBuddy) names the session's transcript in every hook. */
+function reportedTranscriptField(agent: Agent, input: HookInput): { transcriptPath?: string } {
+  const transcriptPath = agent === 'workbuddy' || agent === 'codebuddy' ? firstString(input, ['transcript_path']) : undefined;
+  return transcriptPath ? { transcriptPath } : {};
 }
 
 /** Antigravity's transcript path names the surface and the file confirm searches. */
@@ -248,7 +262,7 @@ function refreshSession(agent: Agent, agentPid: number, input: HookInput): void 
       ? antigravitySessionFields(input)
       : agent === 'copilot'
         ? copilotSessionFields(sessionId ?? existing?.sessionId)
-        : {};
+        : reportedTranscriptField(agent, input);
   if (
     existing?.source === 'hook' &&
     sameHost &&
@@ -387,12 +401,13 @@ function endedNormally(input: HookInput): boolean {
  * When a turn ends: if messages arrived meanwhile, the turn goes on with them. Claiming archives them, so the
  * next turn end finds the inbox empty and lets the agent stop; that, not `stop_hook_active`, prevents loops.
  */
-function turnEnd(agent: Agent, agentPid: number, input: HookInput): void {
+async function turnEnd(agent: Agent, agentPid: number, input: HookInput): Promise<void> {
   const shape = SHAPES[agent];
   if (!shape) return;
   refreshSession(agent, agentPid, input);
   const selfId = idOf(agent, agentPid, input);
   if (!isDeliveryOwner(selfId, agentPid)) return;
+  if (agent === 'workbuddy') return await workbuddyTurnEnd(selfId, agentPid, input);
   const tracked = statusFromHooks(agent);
   if (tracked) writeStatus(selfId, 'idle');
   // Taken even when the turn did not end cleanly, so the next prompt can claim a copy the host did not archive.
@@ -408,6 +423,26 @@ function turnEnd(agent: Agent, agentPid: number, input: HookInput): void {
   // Don't go idle without the waiter, but ask only once per stop: if it can't be started, let the turn end.
   const reminder = input.stop_hook_active === true ? undefined : waiterReminder(agent, agentPid);
   if (reminder) reply(shape.turnEnd(reminder));
+}
+
+/**
+ * WorkBuddy: the turn's end is held until a message arrives, which is the only thing that can wake an idle task
+ * (see core/workbuddy.ts). It lets go at once when the person has typed something, or when `set_waiter` turned it off.
+ */
+async function workbuddyTurnEnd(selfId: string, agentPid: number, input: HookInput): Promise<void> {
+  const { sessionId } = sessionOf('workbuddy', input);
+  const configDir = workbuddyConfigDir();
+  const idle = () => writeStatus(selfId, 'idle');
+  const waiting = claimInbox(selfId);
+  if (waiting.length) return reply(blockStop(formatForContext(waiting)));
+  if (!sessionId || !configDir || !waiterOn(sessionId)) return idle();
+  if (personIsWaiting(configDir, sessionId)) return; // their queued message is the next turn, so it stays busy
+  const transcript = firstString(input, ['transcript_path']);
+  const end = await waitForMessage({ id: selfId, sessionId, agentPid, configDir, transcript, onIdle: idle });
+  if (end.kind === 'messages' || end.kind === 'person') writeStatus(selfId, 'busy');
+  if (end.kind !== 'messages') return;
+  debugLog('hook', `workbuddy turn end: delivered ${end.messages.map((m) => m.id).join(', ')}`);
+  reply(blockStop(formatForContext(end.messages)));
 }
 
 /**
@@ -603,7 +638,7 @@ async function main(): Promise<void> {
 
   if (action === 'session-start') sessionStart(agent, agentPid, input);
   else if (action === 'inbox') await inbox(agent, agentPid, input, event ?? 'PostToolUse');
-  else if (action === 'turn-end') turnEnd(agent, agentPid, input);
+  else if (action === 'turn-end') await turnEnd(agent, agentPid, input);
   else if (action === 'files') await files(agent, agentPid, input);
   else if (action === 'status' && event === 'waiting') waiting(agent, agentPid, input);
   else if (action === 'list-agents' && agent === 'claude') listAgents(agentPid, input);

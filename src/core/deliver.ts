@@ -26,6 +26,7 @@ import { beginToolCall, confirmDelivery, confirmWaitEnabled, confirmWindow, endT
 import { keptPeers, listPeers, notePeerExit, type Peer, peerRef, resolvePeer, isPeerAlive } from './peers.ts';
 import { peerStatus } from './status.ts';
 import { notifyWake, type WakeResult } from './wake.ts';
+import { cannotWake } from './workbuddy.ts';
 
 export type SendResult =
   | { ok: true; message: Message; recipient: Peer; status: string; delivery: DeliveryReport }
@@ -240,6 +241,11 @@ export async function deliverLocal(
       ok: false,
       error: `Message failed: ${peerRef(recipient)} is offline (session not running). Nothing was left in its inbox.`,
     };
+  }
+
+  const asleep = cannotWake(recipient);
+  if (asleep) {
+    return { ok: false, error: `Message failed: ${peerRef(recipient)} can't be woken: ${asleep}. Nothing was left in its inbox.` };
   }
 
   // An interrupted Codex leaves its queue paused, including after `codex resume`, until the user prompts.

@@ -113,6 +113,7 @@ function searchHarnessTranscript(peer: Peer, marker: string): TranscriptLook {
   if (peer.agent === 'opencode' || peer.agent === 'kilo') return opencodeTranscript(marker);
   if (peer.agent === 'antigravity') return antigravityTranscript(peer, marker);
   if (peer.agent === 'copilot' && peer.sessionId) return copilotTranscript(peer, marker);
+  if (peer.agent === 'workbuddy' || peer.agent === 'codebuddy') return reportedTranscript(peer, marker);
   return { located: false, found: false };
 }
 
@@ -129,6 +130,13 @@ function copilotTranscript(peer: Peer, marker: string): TranscriptLook {
   if (!existing.length) return { located: false, found: false };
   // sessionStart logs the same text as initialPrompt before Copilot records user.message.
   return { located: true, found: existing.some((file) => copilotLogHasMarker(file, marker)) };
+}
+
+/** CodeBuddy's engine names the transcript in every hook, which also says which config folder the session uses. */
+function reportedTranscript(peer: Peer, marker: string): TranscriptLook {
+  const file = readSession(peer.id)?.transcriptPath;
+  if (!file || !fs.existsSync(file)) return { located: false, found: false };
+  return { located: true, found: fileHas(file, marker) };
 }
 
 function claudeTranscript(peer: Peer, marker: string): TranscriptLook {

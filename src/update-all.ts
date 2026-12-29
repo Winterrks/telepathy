@@ -13,6 +13,7 @@ import { configuredEnv, readJson } from './core/paths.ts';
 import { lockUpdates, sessionCheck } from './core/update-guard.ts';
 import { errorText, installedCopy, type InstallResult, protectPlugin, swapFolder, verifyReplacement } from './core/plugin-files.ts';
 import { inTestSandbox, sandboxSpawnBlock } from './core/sandbox-launch.ts';
+import { buddyFailed, workbuddyAppOf, workbuddyStep } from './core/workbuddy-cli.ts';
 import { cachedGithubVersion, latestGithubVersion } from './version-check.ts';
 
 /**
@@ -27,6 +28,8 @@ import { cachedGithubVersion, latestGithubVersion } from './version-check.ts';
 interface Step {
   cmd: string;
   args: string[];
+  env?: Record<string, string>;
+  failed?: (output: string) => boolean;
 }
 
 const REPO = 'https://github.com/Winterrks/telepathy';
@@ -66,6 +69,19 @@ function stepsFor(install: Install): Plan {
       return isOpencodeNpmInstall(install) ? 'opencode-npm' : 'cache';
     case 'kimi':
       return 'kimi';
+    case 'codebuddy':
+      return [
+        { cmd: 'codebuddy', args: ['plugin', 'marketplace', 'update', marketplace] },
+        { cmd: 'codebuddy', args: ['plugin', 'update', `telepathy@${marketplace}`], failed: buddyFailed },
+      ];
+    case 'workbuddy': {
+      const app = workbuddyAppOf(install.dir);
+      if (!app) throw new Error('the WorkBuddy app was not found in Applications');
+      return [
+        workbuddyStep(app, ['plugin', 'marketplace', 'update', marketplace]),
+        { ...workbuddyStep(app, ['plugin', 'update', `telepathy@${marketplace}`]), failed: buddyFailed },
+      ];
+    }
     default:
       return 'cache';
   }
@@ -75,7 +91,7 @@ function stepsFor(install: Install): Plan {
  * Runs one step, answering "y" to any confirmation prompt (Qwen asks on every update). `held` is set when macOS
  * would hold the program for an approval on the Mac's screen, so it was not started.
  */
-export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<InstallResult> {
+export async function runHarnessCommand({ cmd, args, env: extra, failed }: Step, cwd = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<InstallResult> {
   const blocked = sandboxSpawnBlock(cmd);
   if (blocked) return { ok: false, output: blocked };
   if (cmd === 'codex' && inTestSandbox()) {
@@ -89,7 +105,7 @@ export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir(),
   if (held) return { ok: false, output: heldNote(cmd, held), held: true };
   return new Promise((resolve) => {
     let output = '';
-    const child = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: { ...env, ...extra }, stdio: ['pipe', 'pipe', 'pipe'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), STEP_TIMEOUT_MS);
     child.stdout.on('data', (d) => (output += d));
     child.stderr.on('data', (d) => (output += d));
@@ -103,7 +119,7 @@ export async function runHarnessCommand({ cmd, args }: Step, cwd = os.homedir(),
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ ok: code === 0, output: code === null ? `timed out after ${STEP_TIMEOUT_MS / 1000}s` : output });
+      resolve({ ok: code === 0 && !failed?.(output), output: code === null ? `timed out after ${STEP_TIMEOUT_MS / 1000}s` : output });
     });
   });
 }

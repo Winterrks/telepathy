@@ -19,6 +19,9 @@ export const AGENT_IDS = [
   'hermes',
   'openclaw',
   'pi',
+  // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
+  'workbuddy',
+  'codebuddy',
 ] as const;
 
 export type Agent = (typeof AGENT_IDS)[number];
@@ -90,6 +93,23 @@ const SPECS: Record<Agent, AgentSpec> = {
   antigravity: { id: 'antigravity', label: 'Antigravity', names: ['agy', 'antigravity'], nextTurnHook: true },
   hermes: { id: 'hermes', label: 'Hermes Agent', names: ['hermes'], script: /(^|[\s/])hermes(\s|$)/ },
   openclaw: { id: 'openclaw', label: 'OpenClaw', names: ['openclaw'], script: /(^|[\s/])openclaw(\.mjs|\.js)?(\s|$)/ },
+  // Tencent's desktop app, international (`WorkBuddy AI.app`) and mainland (`WorkBuddy.app`). One Electron process
+  // runs every task, so a session is a task, never a process.
+  workbuddy: {
+    id: 'workbuddy',
+    label: 'WorkBuddy',
+    exe: /\/WorkBuddy[^/]*\.app\/Contents\/MacOS\/[^/]+$/,
+    env: ['WORKBUDDY_STARTUP_PID'],
+    nextTurnHook: true,
+  },
+  codebuddy: {
+    id: 'codebuddy',
+    label: 'CodeBuddy Code',
+    names: ['codebuddy', 'cbc'],
+    script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+    env: ['CODEBUDDY_PLUGIN_ROOT'],
+    nextTurnHook: true,
+  },
   pi: { id: 'pi', label: 'Pi', names: ['pi'], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ },
 };
 
@@ -151,12 +171,17 @@ export const SESSION_MARKERS = [
   'OPENCODE',
   'TELEPATHY_AGENT_PID',
   'TELEPATHY_NAME',
+  'CODEBUDDY_SESSION_ID',
+  'CODEBUDDY_PROJECT_DIR',
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? []),
 ];
 
 /** `env` without any session's markers: for a process that belongs to no session, like an agent or the bridge. */
 export function withoutSessionMarkers(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
+  // WorkBuddy sets some hundred CODEBUDDY_* and WORKBUDDY_* variables for the engine inside it, its own access tokens
+  // among them. A CodeBuddy Code started from a task would take them as its settings.
+  if (env.WORKBUDDY_STARTUP_PID) for (const name of Object.keys(out)) if (/^(WORK|CODE)BUDDY_/.test(name)) delete out[name];
   for (const name of SESSION_MARKERS) delete out[name];
   return out;
 }

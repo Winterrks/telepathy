@@ -153,6 +153,24 @@ function claude(): Install[] {
     );
 }
 
+/** The app's own config folders. A machine can have both, the international app and the mainland one. */
+export const workbuddyDirs = () => ['.workbuddy-ai', '.workbuddy'].map((dir) => path.join(home(), dir));
+
+/** CodeBuddy Code and WorkBuddy keep Claude Code's `installed_plugins.json`, each in its own config folder. */
+function buddy(agent: 'codebuddy' | 'workbuddy'): Install[] {
+  const dirs = agent === 'workbuddy' ? workbuddyDirs() : [configuredEnv('CODEBUDDY_CONFIG_DIR') || path.join(home(), '.codebuddy')];
+  return dirs.flatMap((dir) => {
+    const record = readJson<{ plugins?: Record<string, { version?: string; installPath?: string }[]> }>(path.join(dir, 'plugins', 'installed_plugins.json'));
+    return Object.entries(record?.plugins ?? {})
+      .filter(([key]) => key.startsWith('telepathy@'))
+      .flatMap(([key, entries]) =>
+        (Array.isArray(entries) ? entries : [])
+          .filter((e) => e.version && e.installPath)
+          .map((e) => ({ agent, version: e.version as string, dir: e.installPath as string, marketplace: key.slice('telepathy@'.length) })),
+      );
+  });
+}
+
 /** Codex keeps each version it installed in `<CODEX_HOME>/plugins/cache/<marketplace>/telepathy/<version>`. */
 function codex(): Install[] {
   const cache = path.join(process.env.CODEX_HOME || path.join(home(), '.codex'), 'plugins', 'cache');
@@ -498,6 +516,8 @@ export function findInstalls(): Install[] {
     ...packageCache('opencode'),
     ...packageCache('kilo'),
     ...kimi(),
+    ...buddy('codebuddy'),
+    ...buddy('workbuddy'),
   ];
 }
 

@@ -93,6 +93,7 @@ Just ask, in any agent:
 | OpenCode receives | The plugin runs inside OpenCode. OpenCode 2: `session.prompt` with `delivery: "steer"`, which starts a turn or joins the running one. OpenCode 1.x: `client.session.promptAsync` once the session goes idle |
 | Grok Build receives | The model starts `monitor.mjs` with Grok's monitor tool; each line wakes an idle session. Hooks cover the next tool call and the end of a turn until then |
 | Grok Bot receives | `wait_for_messages` long-polls the inbox on the MCP connection the bot already holds and returns the message as the tool result. That return records `telepathy-id` so the sender's confirm succeeds. A logging line and `resources/updated` on `telepathy://inbox` are also sent, and claim nothing. A failed confirm withdraws the copy; a later wait does not see it |
+| WorkBuddy and CodeBuddy Code receive | WorkBuddy's Stop hook waits until a message arrives, which starts the next turn ([WorkBuddy](agents/workbuddy.md)). For CodeBuddy Code the MCP server is a channel ([CodeBuddy Code](agents/codebuddy.md)) |
 | The others receive | Their hooks: before a prompt or after a tool call the pending messages go into the context; at the end of a turn they keep the turn going (`decision: block`, Cursor's `followup_message`, Antigravity's `continue`) |
 | Guidance | A few lines of instructions: MCP server instructions where the agent shows them, otherwise a session-start hook, a rule file or a system-prompt field. The `using-telepathy` skill has the full guide |
 | `ListAgents` / `SendMessage` | A Claude PostToolUse hook adds the other agents' sessions, and every session on another device, to the ListAgents result, in its own row format. `SendMessage` on its own only reaches Claude sessions, so a PreToolUse hook delivers a `SendMessage` aimed at another harness or device, then stops the native call; that tool result is an error (deny is the only decision that prevents the native call). Claude-to-Claude `SendMessage` is left alone |
@@ -100,7 +101,7 @@ Just ask, in any agent:
 | Qwen's `list_agents` / `send_message` | Qwen Code 0.24 and later list their own background agents and other Qwen sessions. Its PostToolUse hook cannot rewrite a result, so the other agents' sessions follow `list_agents` as context. A PreToolUse hook on `send_message` delivers a message aimed at a `<agent>:` address, a `[ref]`, or another device, and stops the native call the same way. Teammate names and Qwen's own destinations are left alone |
 
 Each agent gets its own manifest, so none of them runs another's hooks: `plugin/.claude-plugin`, `.codex-plugin`,
-`.grok-plugin`, `.github/plugin` (Copilot), `.cursor-plugin` and `.devin-plugin`;
+`.grok-plugin`, `.github/plugin` (Copilot), `.cursor-plugin`, `.devin-plugin` and `.codebuddy-plugin` (CodeBuddy Code and WorkBuddy, told apart by the process the hook runs in);
 `qwen-extension.json` and `.kimi-plugin` at the repository root; `antigravity/` for Antigravity (plugin, hooks, MCP, skill, and the App sidecar); and the root
 `package.json` for OpenCode and Kilo Code (its default export has `setup` for OpenCode 2 and `server` for 1.x and Kilo).
 A session keyed by its harness id keeps its directory for a day after the process exits, so a resume reclaims the

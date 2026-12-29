@@ -167,6 +167,15 @@ export const TOOLS = {
         .describe("With allow true: also let it run this request's commands (by the prefixes the request names) without asking from now on"),
     },
   },
+  set_waiter: {
+    title: 'Turn waiting for messages on or off',
+    description:
+      "Turn telepathy's automatic waiting on or off for this task. It is on from the start, without calling this: at the end of every turn telepathy waits, and a message from another session starts the next turn. " +
+      'While it waits WorkBuddy shows the task as "Thinking"; your user can still type. Turn it off when your user asks for that. Other sessions are then told that this task can\'t be woken while it is idle. The choice stays until it is changed.',
+    args: {
+      on: z.boolean().describe('true: wait for messages after every turn (the default). false: end turns normally'),
+    },
+  },
   wait_for_messages: {
     title: 'Wait for incoming messages',
     description:

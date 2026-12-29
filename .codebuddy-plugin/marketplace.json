@@ -1,0 +1,15 @@
+{
+  "name": "telepathy",
+  "owner": {
+    "name": "Winterrks"
+  },
+  "description": "Telepathy: coding-agent sessions (Claude Code, Codex, OpenCode, Antigravity and more) message each other, on one machine or across your devices.",
+  "plugins": [
+    {
+      "name": "telepathy",
+      "source": "./plugin",
+      "description": "Let Claude Code, Codex, OpenCode, Antigravity, Copilot CLI and other agent sessions on this machine and your other devices message each other.",
+      "homepage": "https://github.com/Winterrks/telepathy"
+    }
+  ]
+}

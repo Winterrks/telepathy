@@ -84,7 +84,10 @@ var AGENT_IDS = [
   "antigravity",
   "hermes",
   "openclaw",
-  "pi"
+  "pi",
+  // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
+  "workbuddy",
+  "codebuddy"
 ];
 var SPECS = {
   // Its plugin monitor wakes interactive CLI sessions; the hooks cover sessions without one (the Claude app's Code
@@ -131,6 +134,23 @@ var SPECS = {
   antigravity: { id: "antigravity", label: "Antigravity", names: ["agy", "antigravity"], nextTurnHook: true },
   hermes: { id: "hermes", label: "Hermes Agent", names: ["hermes"], script: /(^|[\s/])hermes(\s|$)/ },
   openclaw: { id: "openclaw", label: "OpenClaw", names: ["openclaw"], script: /(^|[\s/])openclaw(\.mjs|\.js)?(\s|$)/ },
+  // Tencent's desktop app, international (`WorkBuddy AI.app`) and mainland (`WorkBuddy.app`). One Electron process
+  // runs every task, so a session is a task, never a process.
+  workbuddy: {
+    id: "workbuddy",
+    label: "WorkBuddy",
+    exe: /\/WorkBuddy[^/]*\.app\/Contents\/MacOS\/[^/]+$/,
+    env: ["WORKBUDDY_STARTUP_PID"],
+    nextTurnHook: true
+  },
+  codebuddy: {
+    id: "codebuddy",
+    label: "CodeBuddy Code",
+    names: ["codebuddy", "cbc"],
+    script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+    env: ["CODEBUDDY_PLUGIN_ROOT"],
+    nextTurnHook: true
+  },
   pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
 };
 var agentSpec = (agent) => SPECS[agent];
@@ -147,10 +167,15 @@ var SESSION_MARKERS = [
   "OPENCODE",
   "TELEPATHY_AGENT_PID",
   "TELEPATHY_NAME",
+  "CODEBUDDY_SESSION_ID",
+  "CODEBUDDY_PROJECT_DIR",
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
 ];
 function withoutSessionMarkers(env) {
   const out = { ...env };
+  if (env.WORKBUDDY_STARTUP_PID) {
+    for (const name of Object.keys(out)) if (/^(WORK|CODE)BUDDY_/.test(name)) delete out[name];
+  }
   for (const name of SESSION_MARKERS) delete out[name];
   return out;
 }

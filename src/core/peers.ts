@@ -34,7 +34,7 @@ export interface SessionRecord {
   startedAt?: string;
   /** Antigravity surface, from the transcript path (`app`, `cli`, or `ide`). */
   surface?: 'app' | 'cli' | 'ide';
-  /** `transcript.jsonl` for this Antigravity conversation, when a hook reported it. */
+  /** This session's own transcript, when a hook reported it. */
   transcriptPath?: string;
   updatedAt: string;
   /**
@@ -630,7 +630,8 @@ export function isPeerAlive(peer: Peer | undefined, now = Date.now()): boolean {
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
     if (!isStillSameProcess(pid, started)) return false;
     // OpenCode and Kilo keep every session the service ever opened. A session counts only while it is in use.
-    if (peer.agent === 'opencode' || peer.agent === 'kilo') return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
+    // So does WorkBuddy, whose tasks all run in the app's one process.
+    if (peer.agent === 'opencode' || peer.agent === 'kilo' || peer.agent === 'workbuddy') return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }
   if (peer.pid <= 1) return false;

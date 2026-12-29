@@ -1,7 +1,7 @@
 {
   "name": "telepathy",
   "version": "0.16.5",
-  "description": "Telepathy for your coding agents: Claude Code, Codex, OpenCode, Copilot CLI, Cursor, Grok, Devin, Antigravity, Kimi Code, Qwen Code and Kilo Code sessions message each other, on one machine or across your devices.",
+  "description": "Telepathy for your coding agents: Claude Code, Codex, OpenCode, Copilot CLI, Cursor, Grok, Devin, Antigravity, Kimi Code, Qwen Code, Kilo Code, WorkBuddy and CodeBuddy Code sessions message each other, on one machine or across your devices.",
   "private": true,
   "type": "module",
   "main": "plugin/dist/opencode.mjs",
@@ -30,6 +30,8 @@
     "kimi-code",
     "qwen-code",
     "kilo-code",
+    "workbuddy",
+    "codebuddy",
     "mcp",
     "plugin",
     "multi-agent",
