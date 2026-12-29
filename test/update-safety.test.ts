@@ -188,3 +188,55 @@ test('a failed vendor command cannot leave a partial version or remove a live pr
   assert.equal(fs.existsSync(path.join(parent, '2.0.0')), false);
   assert.equal(read(w.pkg).version, '2.0.0');
 });
+
+test('update, setup and auto-update keep an ACP adapter current, and one that does not start leaves the old one', async (t) => {
+  const w = await profile(t);
+  const name = '@agentclientprotocol/claude-agent-acp';
+  const dir = path.join(w.home, 'lib/node_modules', name);
+  const adapter = (version: string) => {
+    put(path.join(dir, 'package.json'), { name, version, bin: { 'claude-agent-acp': 'dist/index.js' } });
+    put(path.join(dir, 'dist/index.js'), '#!/usr/bin/env node\n');
+    fs.chmodSync(path.join(dir, 'dist/index.js'), 0o755);
+  };
+  adapter('1.0.0');
+  fs.symlinkSync(path.join(dir, 'dist/index.js'), path.join(w.bin, 'claude-agent-acp'));
+  put(w.pkg, { ...read(w.pkg), version: '2.0.0' });
+  w.command('claude', '');
+  w.command('npm', `
+    const stage=args[args.indexOf('--prefix')+1];
+    const dir=path.join(stage,process.platform==='win32'?'':'lib','node_modules',${JSON.stringify(name)});
+    put(path.join(dir,'package.json'), {name:${JSON.stringify(name)},version:'2.0.0',bin:{'claude-agent-acp':process.env.MOVED?'index.js':'dist/index.js'}});
+    put(path.join(dir,'dist/index.js'), process.env.BROKEN ? 'process.exit(1);'
+      : 'process.stdin.on("data",()=>console.log(JSON.stringify({jsonrpc:"2.0",id:1,result:{protocolVersion:1}})));');
+    fs.chmodSync(path.join(dir,'dist/index.js'), 0o755); // as npm does for a bin
+  `);
+  const installed = () => read(path.join(dir, 'package.json')).version;
+
+  const dry = await w.run(['update', '--dry-run']);
+  assert.match(dry.out, /Claude Code adapter: `npm install -g @agentclientprotocol\/claude-agent-acp@2\.0\.0` \(installed 1\.0\.0\)/);
+  assert.equal(w.log(), '');
+
+  const broken = await w.run(['update'], { BROKEN: '1' });
+  assert.equal(broken.code, 1, broken.out);
+  assert.match(broken.out, /Claude Code adapter: update failed \(the new version did not start\)/);
+  const moved = await w.run(['update'], { MOVED: '1' });
+  assert.match(moved.out, /changed its layout; run `npm install -g @agentclientprotocol\/claude-agent-acp@latest`/);
+  assert.equal(installed(), '1.0.0');
+
+  const updated = await w.run(['update']);
+  assert.equal(updated.code, 0, updated.out);
+  assert.match(updated.out, /Claude Code adapter: 1\.0\.0 → 2\.0\.0/);
+  assert.equal(installed(), '2.0.0');
+  assert.match((await w.run(['update'])).out, /Claude Code adapter: 2\.0\.0, current/);
+
+  adapter('1.0.0');
+  const setup = await w.run(['setup', '--only', 'claude', '--no-hooks']);
+  assert.match(setup.out, /Claude Code adapter: 1\.0\.0 → 2\.0\.0/);
+  assert.equal(installed(), '2.0.0');
+
+  adapter('1.0.0');
+  assert.equal((await w.run(['--telepathy-auto-update'])).code, 0);
+  assert.equal(installed(), '2.0.0');
+  assert.match(fs.readFileSync(path.join(w.sb.home, 'auto-update.log'), 'utf8'), /Claude Code adapter: 1\.0\.0 → 2\.0\.0/);
+  assert.deepEqual(fs.readdirSync(path.dirname(dir)), ['claude-agent-acp']);
+});

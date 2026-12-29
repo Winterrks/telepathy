@@ -615,7 +615,7 @@ function withoutSessionMarkers(env) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.17.1" : "0.0.0-dev";
+var VERSION = true ? "0.17.2" : "0.0.0-dev";
 
 // src/core/codex-launch.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -5855,6 +5855,7 @@ function waitingChange(wanted, offer) {
 function serveControls(dir, session, settings, write, submit, changed2) {
   const id = crypto9.randomUUID();
   const box = ensureDir(mailbox(dir, id));
+  const since = Date.now();
   let closed = false;
   let pending;
   let awaiting = 0;
@@ -5862,7 +5863,7 @@ function serveControls(dir, session, settings, write, submit, changed2) {
   const publish = () => {
     if (closed) return;
     const { model, effort } = settings.offer;
-    writeJsonAtomic(path28.join(dir, "options.json"), { offer: { model, effort }, pending, error, awaiting });
+    writeJsonAtomic(path28.join(dir, "options.json"), { offer: { model, effort }, since, pending, error, awaiting });
   };
   session.onConfigChanged((update) => {
     if (settings.update(update)) publish();

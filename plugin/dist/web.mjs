@@ -318,7 +318,7 @@ function readJson(file) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.17.1" : "0.0.0-dev";
+var VERSION = true ? "0.17.2" : "0.0.0-dev";
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";

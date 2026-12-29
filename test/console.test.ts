@@ -170,6 +170,10 @@ describe('Telepathy ACP console', () => {
     const count = logs().filter((l) => l.method === 'session/new').length;
     assert.match(run('options', 'opencode', '--json'), /"source": "session"/);
     assert.equal(logs().filter((l) => l.method === 'session/new').length, count);
+    // The harness is updated while the agent runs: the listing is what a new agent would get.
+    const program = path.join(bin, 'opencode');
+    fs.writeFileSync(program, fs.readFileSync(program, 'utf8'));
+    assert.match(run('options', 'opencode', '--json'), /"source": "probe"/);
     run('stop-agent', 'work');
   });
 

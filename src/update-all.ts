@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { updateGlobalCli } from './cli-self-update.ts';
+import { updateAdapter, updateGlobalCli } from './cli-self-update.ts';
 import { agentLabel } from './core/agents.ts';
 import { harnesses, retiredAdapter, type Harness } from './cli/harnesses.ts';
 import { trustTelepathyCodexHooks } from './core/codex-hooks.ts';
@@ -297,6 +297,12 @@ export async function updateWhileLocked(options: UpdateAllOptions, latest?: stri
   } catch (e) {
     say('CLI update failed: ' + errorText(e));
     failed = true;
+  }
+  for (const harness of harnesses()) {
+    const adapter = await updateAdapter(harness, { dryRun });
+    if (!adapter) continue;
+    if (!automatic || adapter.changed || !adapter.ok) say(adapter.line);
+    if (!adapter.ok) failed = true;
   }
   if (check) {
     const { problems, count } = check();

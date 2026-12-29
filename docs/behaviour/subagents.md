@@ -14,7 +14,7 @@ start_agent(harness: "codex", description: "Review auth changes", prompt: "Revie
 Use `list_options` to discover installed harnesses and model IDs before starting a session. The filters are
 `harness` and `device` (also called `environment`). Without filters, the tool checks this machine and all
 trusted devices, reporting any offline or unavailable devices individually. The result includes a
-`structuredContent.devices` array. Discovery prefers a live session or `session/options` and may open a
+`structuredContent.devices` array. Discovery prefers a live session, unless its harness was updated after it started, or `session/options` and may open a
 short session without prompting it when the adapter lacks that method. A model ID with no version in it comes with
 the harness's name for it: Claude Code's `opus` is listed as `opus (Opus 5.6)`. `start_agent` and `set_model` take
 either, and their results name both.

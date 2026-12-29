@@ -3,7 +3,7 @@ import { startAcpSession } from './host.ts';
 import { liveSettings } from './controls.ts';
 import { modelName, readOffer, type Offer } from '../agent/configure.ts';
 import { runningEntries } from '../agent/spec.ts';
-import { acpArgs, canonicalRunAgent, harnesses, type Harness, resolvedAcpBin } from '../cli/harnesses.ts';
+import { acpArgs, binPath, canonicalRunAgent, harnesses, type Harness, resolvedAcpBin } from '../cli/harnesses.ts';
 import { launchEnv } from '../cli/launch.ts';
 import { type Agent, withoutSessionMarkers } from '../core/agents.ts';
 import { envDurationMs } from '../core/paths.ts';
@@ -76,6 +76,15 @@ async function probe(h: Harness, bin: string, cwd: string): Promise<HarnessOptio
   return promise;
 }
 
+/** The program was replaced after `since`, so a session started before then does not know what it offers now. */
+function updatedSince(bin: string, since = 0): boolean {
+  try {
+    return fs.statSync(binPath(bin) ?? bin).ctimeMs > since;
+  } catch {
+    return false;
+  }
+}
+
 export async function localOptions(filter?: string, cwd = process.cwd()): Promise<HarnessOptions[]> {
   const selected = selectedHarness(filter);
   if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) cwd = process.cwd();
@@ -94,8 +103,12 @@ export async function localOptions(filter?: string, cwd = process.cwd()): Promis
         continue;
       }
       const entry = live.find((e) => e.spec.harness === h.agent && e.spec.cwd === cwd) ?? live.find((e) => e.spec.harness === h.agent);
-      const offer = entry && liveSettings(entry.dir)?.offer;
-      result[index] = offer ? describe(h.agent, offer, 'session') : await probe(h, bin, cwd);
+      const settings = entry && liveSettings(entry.dir);
+      if (settings?.offer && !updatedSince(bin, settings.since)) result[index] = describe(h.agent, settings.offer, 'session');
+      else {
+        const fresh = await probe(h, bin, cwd);
+        result[index] = fresh.note && settings?.offer ? describe(h.agent, settings.offer, 'session') : fresh;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, available.length) }, next));

@@ -1,6 +1,6 @@
 # The telepathy command
 
-`telepathy` is a separate program from the plugin. It is published as **telepathy-cli** (the npm name `telepathy` is already taken). The plugin in this repository stays the private package OpenCode installs from git, still version 0.17.1. Requires Node 20 or newer.
+`telepathy` is a separate program from the plugin. It is published as **telepathy-cli** (the npm name `telepathy` is already taken). The plugin in this repository stays the private package OpenCode installs from git, still version 0.17.2. Requires Node 20 or newer.
 
 Install it and set up every agent CLI it finds:
 
@@ -42,7 +42,7 @@ See [Session dashboard and CLI](console.md) for all the session commands, includ
 
 `telepathy setup` looks for every agent CLI on `PATH`. It installs telepathy where it is missing, updates a copy older
 than GitHub, approves telepathy's own Codex hooks, installs the Claude Code and Codex ACP adapters
-(`@agentclientprotocol/claude-agent-acp`, `@agentclientprotocol/codex-acp`) when they are missing, replaces Zed's retired `@zed-industries` packages of the same names (`update` does too), and enables the Antigravity
+(`@agentclientprotocol/claude-agent-acp`, `@agentclientprotocol/codex-acp`) when they are missing, updates them, replaces Zed's retired `@zed-industries` packages of the same names (`update` does too), and enables the Antigravity
 App sidecar. It prints one line per agent and then what is left for you: Cursor installs from the Marketplace tab of
 `/plugin`; Grok and Cursor load Claude Code's copy; Hermes, OpenClaw and Pi have no plugin. `--only claude,codex`
 limits it, `--no-hooks` and `--no-adapters` skip those steps, and `--dry-run` only prints the plan. It exits 1 when
@@ -95,6 +95,12 @@ are restored for open sessions. OpenCode 2 installs its new timestamped package 
 OpenCode 1 and Kilo prepare a replacement in a separate cache. Kimi uses its managed installation.
 Grok and Cursor can import Claude Code's copy. Independent installations are checked separately.
 If Cursor only refreshes its marketplace index, finish the plugin update in Cursor's `/plugin` tab.
+
+`telepathy update`, `telepathy setup` and auto-update also keep the Claude Code and Codex ACP adapters at npm's latest
+version, when they are global npm packages. The adapter's version decides which models an agent started by telepathy can
+use, and which one `opus` is. A new version is installed in a folder of its own and has to answer ACP's `initialize`
+before it takes the old one's place. Agents that are running keep the version they started with; one that is stopped and
+resumed gets the new one. An adapter is about 400 MB on disk with the agent it carries.
 
 A failed verification is reported. Recovery covers managed package files. External marketplace state,
 manually maintained folders and changes made independently by a harness may require attention.

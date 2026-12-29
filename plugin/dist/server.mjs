@@ -26,7 +26,7 @@ var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    VERSION = true ? "0.17.1" : "0.0.0-dev";
+    VERSION = true ? "0.17.2" : "0.0.0-dev";
   }
 });
 
@@ -4933,7 +4933,7 @@ var revive_exports = {};
 __export(revive_exports, {
   reviveBridge: () => reviveBridge
 });
-import { spawn as spawn10 } from "node:child_process";
+import { spawn as spawn11 } from "node:child_process";
 import fs41 from "node:fs";
 import path44 from "node:path";
 function reviveBridge() {
@@ -4953,7 +4953,7 @@ function reviveBridge() {
     const log = fs41.openSync(path44.join(bridgeDir(), "daemon.log"), "a", 384);
     fs41.writeSync(log, "telepathy bridge: it should be running and is not (a crash, a restart of this machine); starting it again.\n");
     const script = /\.(mjs|js|ts)$/.test(entry);
-    const child = spawn10(script ? process.execPath : entry, script ? [entry, "bridge", "run"] : ["bridge", "run"], {
+    const child = spawn11(script ? process.execPath : entry, script ? [entry, "bridge", "run"] : ["bridge", "run"], {
       detached: true,
       stdio: ["ignore", log, log],
       env
@@ -5427,7 +5427,7 @@ __export(cli_exports, {
   ensureGrokbotHosts: () => ensureGrokbotHosts,
   grokbotCommand: () => grokbotCommand
 });
-import { spawn as spawn12 } from "node:child_process";
+import { spawn as spawn13 } from "node:child_process";
 import fs47 from "node:fs";
 import os17 from "node:os";
 import path50 from "node:path";
@@ -5482,7 +5482,7 @@ async function startHost(slug) {
   const out = fs47.openSync(logFile2, "a", 384);
   const [cmd, ...args] = grokbotArgv();
   const home2 = os17.homedir();
-  const child = spawn12(cmd, [...args, "host", slug], {
+  const child = spawn13(cmd, [...args, "host", slug], {
     cwd: fs47.existsSync(home2) ? home2 : stateDir(),
     detached: true,
     stdio: ["ignore", out, out],
@@ -36942,6 +36942,13 @@ async function probe(h, bin, cwd) {
   probes2.set(key, promise2);
   return promise2;
 }
+function updatedSince(bin, since = 0) {
+  try {
+    return fs33.statSync(binPath(bin) ?? bin).ctimeMs > since;
+  } catch {
+    return false;
+  }
+}
 async function localOptions(filter, cwd = process.cwd()) {
   const selected = selectedHarness(filter);
   if (!fs33.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) cwd = process.cwd();
@@ -36960,8 +36967,12 @@ async function localOptions(filter, cwd = process.cwd()) {
         continue;
       }
       const entry = live.find((e) => e.spec.harness === h.agent && e.spec.cwd === cwd) ?? live.find((e) => e.spec.harness === h.agent);
-      const offer = entry && liveSettings(entry.dir)?.offer;
-      result[index] = offer ? describe3(h.agent, offer, "session") : await probe(h, bin, cwd);
+      const settings = entry && liveSettings(entry.dir);
+      if (settings?.offer && !updatedSince(bin, settings.since)) result[index] = describe3(h.agent, settings.offer, "session");
+      else {
+        const fresh = await probe(h, bin, cwd);
+        result[index] = fresh.note && settings?.offer ? describe3(h.agent, settings.offer, "session") : fresh;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, available.length) }, next));
@@ -37559,7 +37570,7 @@ init_version();
 // src/auto-update.ts
 init_define_TELEPATHY_WEB();
 init_paths();
-import { spawn as spawn11 } from "node:child_process";
+import { spawn as spawn12 } from "node:child_process";
 import fs42 from "node:fs";
 import path45 from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -37643,16 +37654,18 @@ function sessionCheck() {
 
 // src/update-all.ts
 init_define_TELEPATHY_WEB();
-import { spawn as spawn9 } from "node:child_process";
+import { spawn as spawn10 } from "node:child_process";
 import fs40 from "node:fs";
 import os15 from "node:os";
 import path43 from "node:path";
 
 // src/cli-self-update.ts
 init_define_TELEPATHY_WEB();
-import { execFileSync as execFileSync8 } from "node:child_process";
+init_harnesses();
+import { execFileSync as execFileSync8, spawn as spawn9 } from "node:child_process";
 import fs38 from "node:fs";
 import path40 from "node:path";
+init_agents();
 
 // src/core/plugin-files.ts
 init_define_TELEPATHY_WEB();
@@ -37810,7 +37823,8 @@ init_installs();
 init_sandbox_launch();
 var PACKAGE = "telepathy-cli";
 var registry2 = () => (process.env.TELEPATHY_NPM_REGISTRY || "https://registry.npmjs.org").replace(/\/$/, "");
-function globalCliDir() {
+var manifestOf = (dir) => JSON.parse(fs38.readFileSync(path40.join(dir, "package.json"), "utf8"));
+function globalPackageDir(name) {
   if (inTestSandbox()) {
     const npm = resolveOnPath("npm");
     if (!npm || !isolatedStateRoots() || outsideIsolatedHome(npm) || sandboxSpawnBlock("npm")) return void 0;
@@ -37821,44 +37835,64 @@ function globalCliDir() {
   } catch {
     return void 0;
   }
-  const dir = path40.join(root, PACKAGE);
+  const dir = path40.join(root, name);
   try {
-    const name = JSON.parse(fs38.readFileSync(path40.join(dir, "package.json"), "utf8")).name;
-    return name === PACKAGE && !outsideIsolatedHome(dir) && fs38.lstatSync(dir).isDirectory() ? dir : void 0;
+    return manifestOf(dir).name === name && !outsideIsolatedHome(dir) && fs38.lstatSync(dir).isDirectory() ? dir : void 0;
   } catch {
     return void 0;
   }
 }
+var globalCliDir = () => globalPackageDir(PACKAGE);
 function installedVersion(dir) {
   try {
-    const version3 = JSON.parse(fs38.readFileSync(path40.join(dir, "package.json"), "utf8")).version;
+    const { version: version3 } = manifestOf(dir);
     return typeof version3 === "string" ? version3 : void 0;
   } catch {
     return void 0;
   }
 }
-async function latestCliVersion() {
-  const res = await fetch(`${registry2()}/${PACKAGE}/latest`, { signal: AbortSignal.timeout(8e3), headers: { accept: "application/json" } });
+async function latestVersion(name) {
+  const res = await fetch(`${registry2()}/${name.replace("/", "%2f")}/latest`, { signal: AbortSignal.timeout(8e3), headers: { accept: "application/json" } });
   if (!res.ok) throw new Error(`npm registry returned ${res.status}`);
   const version3 = (await res.json()).version;
-  if (typeof version3 !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version3)) throw new Error("npm registry has no version for telepathy-cli");
+  if (typeof version3 !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version3)) throw new Error(`npm registry has no version for ${name}`);
   return version3.trim();
+}
+async function updateGlobalPackage(dir, name, label, check2, tryOut = async () => {
+}, dryRun = false) {
+  const current = installedVersion(dir);
+  let latest;
+  try {
+    latest = await latestVersion(name);
+  } catch (err) {
+    return { ok: false, line: `${label}: could not check npm (${err.message})` };
+  }
+  if (current && !isNewer(latest, current)) return { ok: true, line: `${label}: ${current}, current` };
+  if (dryRun) return { ok: true, changed: true, line: `${label}: \`npm install -g ${name}@${latest}\` (installed ${current ?? "unknown"})` };
+  let stage;
+  try {
+    stage = fs38.mkdtempSync(path40.join(path40.dirname(dir), `.${path40.basename(name)}-`));
+    const result = await runHarnessCommand({
+      cmd: "npm",
+      args: ["install", "-g", `${name}@${latest}`, "--prefix", stage, "--ignore-scripts", "--no-fund", "--no-audit", "--registry", registry2()]
+    });
+    if (!result.ok) throw new Error(result.output.trim().split("\n").at(-1) || "npm install failed");
+    const next = path40.join(stage, process.platform === "win32" ? "" : "lib", "node_modules", name);
+    check2(next, latest);
+    await tryOut(next);
+    swapFolder(next, dir, () => check2(dir, latest));
+    return { ok: true, changed: true, line: `${label}: ${current ?? "unknown"} \u2192 ${latest}` };
+  } catch (err) {
+    return { ok: false, line: `${label}: update failed (${errorText(err)})` };
+  } finally {
+    if (stage) fs38.rmSync(stage, { recursive: true, force: true });
+  }
 }
 async function updateGlobalCli(options = {}) {
   const dir = globalCliDir();
   if (!dir) return void 0;
-  const current = installedVersion(dir);
-  let latest;
-  try {
-    latest = await latestCliVersion();
-  } catch (err) {
-    return { ok: false, line: `telepathy CLI: could not check npm (${err.message})` };
-  }
-  if (current && !isNewer(latest, current)) return { ok: true, line: `telepathy CLI: ${current}, current` };
-  if (options.dryRun) return { ok: true, line: `telepathy CLI: \`npm install -g ${PACKAGE}@${latest}\` (installed ${current ?? "unknown"})` };
-  let stage;
-  const check2 = (d) => {
-    const pkg = JSON.parse(fs38.readFileSync(path40.join(d, "package.json"), "utf8"));
+  return updateGlobalPackage(dir, PACKAGE, "telepathy CLI", (d, latest) => {
+    const pkg = manifestOf(d);
     if (pkg.name !== PACKAGE || pkg.version !== latest || pkg.bin?.telepathy !== "dist/telepathy.mjs" || Object.keys(pkg.dependencies ?? {}).length) throw new Error("unexpected CLI package layout");
     const entry = path40.join(d, "dist/telepathy.mjs");
     if (!fs38.lstatSync(entry).isFile()) throw new Error("missing CLI bundle");
@@ -37869,23 +37903,55 @@ async function updateGlobalCli(options = {}) {
       stdio: ["ignore", "pipe", "ignore"]
     });
     if (reported.trim() !== latest) throw new Error("CLI version verification failed");
-  };
-  try {
-    stage = fs38.mkdtempSync(path40.join(path40.dirname(dir), ".telepathy-cli-"));
-    const result = await runHarnessCommand({
-      cmd: "npm",
-      args: ["install", "-g", PACKAGE + "@" + latest, "--prefix", stage, "--ignore-scripts", "--no-fund", "--no-audit", "--registry", registry2()]
+  }, void 0, options.dryRun);
+}
+function answersInitialize(entry, harness) {
+  return new Promise((resolve, reject) => {
+    const child = spawn9(process.execPath, [entry, ...harness.acp?.args ?? []], {
+      env: { ...withoutSessionMarkers(launchEnv(harness.agent)), TELEPATHY_DISABLED: "1", TELEPATHY_AUTO_UPDATE: "0" },
+      stdio: ["pipe", "pipe", "ignore"]
     });
-    if (!result.ok) throw new Error(result.output.trim().split("\n").at(-1) || "npm install failed");
-    const next = path40.join(stage, process.platform === "win32" ? "" : "lib", "node_modules", PACKAGE);
-    check2(next);
-    swapFolder(next, dir, () => check2(dir));
-    return { ok: true, line: `telepathy CLI: ${current ?? "unknown"} \u2192 ${latest}` };
-  } catch (err) {
-    return { ok: false, line: `telepathy CLI: update failed (${errorText(err)})` };
-  } finally {
-    if (stage) fs38.rmSync(stage, { recursive: true, force: true });
-  }
+    const done = (err) => {
+      clearTimeout(timer2);
+      child.kill();
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer2 = setTimeout(() => done(new Error("the new version did not answer")), 2e4);
+    let out = "";
+    child.stdout.on("data", (data) => {
+      out += data;
+      for (const line of out.split("\n").slice(0, -1)) {
+        try {
+          const message = JSON.parse(line);
+          if (message.id === 1) return done(message.result ? void 0 : new Error("the new version refused to start"));
+        } catch {
+        }
+      }
+      out = out.slice(out.lastIndexOf("\n") + 1);
+    });
+    child.stdin.on("error", () => {
+    });
+    child.on("error", done);
+    child.on("exit", () => done(new Error("the new version did not start")));
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } }) + "\n");
+  });
+}
+async function updateAdapter(harness, options = {}) {
+  const { acp } = harness;
+  const name = acp?.adapter ? acp.installHint?.split(" ").at(-1) : void 0;
+  if (!acp || !name) return void 0;
+  const running2 = binPath(acp.bin);
+  const dir = running2 && globalPackageDir(name);
+  if (!dir || !running2.startsWith(fs38.realpathSync(dir) + path40.sep)) return void 0;
+  const entryOf = (d) => manifestOf(d).bin?.[acp.bin];
+  const entry = entryOf(dir);
+  if (typeof entry !== "string") return void 0;
+  return updateGlobalPackage(dir, name, `${agentLabel(harness.agent)} adapter`, (d, latest) => {
+    const pkg = manifestOf(d);
+    if (pkg.name !== name || pkg.version !== latest || entryOf(d) !== entry) throw new Error(`the package changed its layout; run \`${acp.installHint}@latest\``);
+    if (!fs38.statSync(path40.join(d, entry)).isFile()) throw new Error("its program is missing");
+  }, (d) => answersInitialize(path40.join(d, entry), harness), options.dryRun);
 }
 
 // src/update-all.ts
@@ -38118,7 +38184,7 @@ async function runHarnessCommand({ cmd, args, env: extra, failed: failed5 }, cwd
   if (held) return { ok: false, output: heldNote(cmd, held), held: true };
   return new Promise((resolve) => {
     let output2 = "";
-    const child = spawn9(cmd, args, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn10(cmd, args, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
     const timer2 = setTimeout(() => child.kill("SIGKILL"), STEP_TIMEOUT_MS);
     child.stdout.on("data", (d) => output2 += d);
     child.stderr.on("data", (d) => output2 += d);
@@ -38280,6 +38346,12 @@ async function updateWhileLocked(options, latest, automatic = false) {
     say("CLI update failed: " + errorText(e));
     failed5 = true;
   }
+  for (const harness of harnesses()) {
+    const adapter = await updateAdapter(harness, { dryRun });
+    if (!adapter) continue;
+    if (!automatic || adapter.changed || !adapter.ok) say(adapter.line);
+    if (!adapter.ok) failed5 = true;
+  }
   if (check2) {
     const { problems, count: count2 } = check2();
     if (problems.length) {
@@ -38411,7 +38483,7 @@ function scheduleAutoUpdate(reason, options = {}) {
     if (process.argv.includes("--telepathy-auto-update")) return;
     if (!autoUpdateEnabled()) return;
     if (!options.force && recentlyChecked()) return;
-    const child = spawn11(process.execPath, [autoUpdateEntry(), "--telepathy-auto-update"], {
+    const child = spawn12(process.execPath, [autoUpdateEntry(), "--telepathy-auto-update"], {
       detached: true,
       stdio: "ignore",
       env: { ...process.env, TELEPATHY_HOME: stateDir(), ...options.force ? { TELEPATHY_AUTO_UPDATE_FORCE: "1" } : {} }

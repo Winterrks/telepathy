@@ -1,4 +1,4 @@
-import { updateGlobalCli } from '../cli-self-update.ts';
+import { updateAdapter, updateGlobalCli } from '../cli-self-update.ts';
 import { agentLabel, type Agent } from '../core/agents.ts';
 import { describeHookState, trustTelepathyCodexHooks } from '../core/codex-hooks.ts';
 import { installsInScope, isNewer } from '../core/installs.ts';
@@ -120,7 +120,13 @@ async function setupAdapter(harness: Harness, args: SetupArgs, report: Report): 
     if (!replaced.ok) report.failed = true;
     return;
   }
-  if (resolvedAcpBin(acp)) return;
+  if (resolvedAcpBin(acp)) {
+    const updated = await updateAdapter(harness, { dryRun: args.dryRun });
+    if (updated && (updated.changed || !updated.ok)) report.parts.push(updated.line);
+    if (updated?.changed && !args.dryRun) report.changed = true;
+    if (updated && !updated.ok) report.failed = true;
+    return;
+  }
   const [cmd, ...rest] = acp.installHint.split(' ');
   if (!cmd) return;
   if (args.dryRun) {

@@ -16,6 +16,8 @@ export type ControlCommand = { op: 'model'; model?: string; effort?: string } | 
 export type ControlResult = { ok: true; text: string; pending?: boolean } | { ok: false; error: string };
 export interface LiveSettings {
   offer: Pick<Offer, 'model' | 'effort'>;
+  /** When this host started, in ms: a harness updated since then offers something else to a new agent. */
+  since?: number;
   pending?: ModelChange;
   awaiting?: number;
   error?: string;
@@ -66,6 +68,7 @@ export function serveControls(
 ) {
   const id = crypto.randomUUID();
   const box = ensureDir(mailbox(dir, id));
+  const since = Date.now();
   let closed = false;
   let pending: ModelChange | undefined;
   let awaiting = 0;
@@ -73,7 +76,7 @@ export function serveControls(
   const publish = () => {
     if (closed) return;
     const { model, effort } = settings.offer;
-    writeJsonAtomic(path.join(dir, 'options.json'), { offer: { model, effort }, pending, error, awaiting } satisfies LiveSettings);
+    writeJsonAtomic(path.join(dir, 'options.json'), { offer: { model, effort }, since, pending, error, awaiting } satisfies LiveSettings);
   };
   session.onConfigChanged((update) => {
     if (settings.update(update)) publish();

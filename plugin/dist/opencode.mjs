@@ -19885,7 +19885,7 @@ function withoutSessionMarkers(env) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.17.1" : "0.0.0-dev";
+var VERSION = true ? "0.17.2" : "0.0.0-dev";
 
 // src/core/codex-launch.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -25991,6 +25991,13 @@ async function probe(h, bin, cwd) {
   probes2.set(key, promise2);
   return promise2;
 }
+function updatedSince(bin, since = 0) {
+  try {
+    return fs27.statSync(binPath(bin) ?? bin).ctimeMs > since;
+  } catch {
+    return false;
+  }
+}
 async function localOptions(filter, cwd = process.cwd()) {
   const selected = selectedHarness(filter);
   if (!fs27.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) cwd = process.cwd();
@@ -26009,8 +26016,12 @@ async function localOptions(filter, cwd = process.cwd()) {
         continue;
       }
       const entry = live.find((e) => e.spec.harness === h.agent && e.spec.cwd === cwd) ?? live.find((e) => e.spec.harness === h.agent);
-      const offer = entry && liveSettings(entry.dir)?.offer;
-      result[index] = offer ? describe3(h.agent, offer, "session") : await probe(h, bin, cwd);
+      const settings = entry && liveSettings(entry.dir);
+      if (settings?.offer && !updatedSince(bin, settings.since)) result[index] = describe3(h.agent, settings.offer, "session");
+      else {
+        const fresh = await probe(h, bin, cwd);
+        result[index] = fresh.note && settings?.offer ? describe3(h.agent, settings.offer, "session") : fresh;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, available.length) }, next));

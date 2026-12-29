@@ -1,728 +1,20 @@
 import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);
 
 // src/update-all.ts
-import { spawn as spawn4 } from "node:child_process";
+import { spawn as spawn5 } from "node:child_process";
 import fs11 from "node:fs";
 import os7 from "node:os";
-import path12 from "node:path";
+import path13 from "node:path";
 
 // src/cli-self-update.ts
+import { execFileSync as execFileSync3, spawn } from "node:child_process";
+import fs7 from "node:fs";
+import path8 from "node:path";
+
+// src/cli/harnesses.ts
 import { execFileSync } from "node:child_process";
-import fs5 from "node:fs";
-import path5 from "node:path";
-
-// src/core/plugin-files.ts
 import fs3 from "node:fs";
-import os3 from "node:os";
 import path3 from "node:path";
-
-// src/core/installs.ts
-import fs2 from "node:fs";
-import os2 from "node:os";
-import path2 from "node:path";
-
-// src/core/paths.ts
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-var UNEXPANDED = /^\$\{[^}]+\}$/;
-function scrubPlaceholderEnv(env = process.env) {
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value === "string" && UNEXPANDED.test(value.trim())) delete env[key];
-  }
-}
-scrubPlaceholderEnv();
-function configuredEnv(name, env = process.env) {
-  const value = env[name]?.trim();
-  if (!value || UNEXPANDED.test(value)) return void 0;
-  return value;
-}
-function envDurationMs(name, fallback, env = process.env) {
-  const raw = env[name];
-  if (typeof raw !== "string") return fallback;
-  const trimmed = raw.trim();
-  if (!trimmed) return fallback;
-  const n = Number(trimmed);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return n;
-}
-function stateDir() {
-  return configuredEnv("TELEPATHY_HOME") || path.join(os.homedir(), ".telepathy");
-}
-function ensureDir(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 448 });
-  return dir;
-}
-function writeJsonAtomic(file, value) {
-  ensureDir(path.dirname(file));
-  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    fs.rmSync(tmp, { force: true });
-    throw err;
-  }
-}
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return void 0;
-  }
-}
-
-// src/core/installs.ts
-var home = () => os2.homedir();
-var cacheHome = () => process.env.XDG_CACHE_HOME || path2.join(home(), ".cache");
-var dataHome = () => process.env.XDG_DATA_HOME || path2.join(home(), ".local", "share");
-function resolveReal(dir) {
-  const abs = path2.resolve(dir);
-  const missing = [];
-  let current = abs;
-  while (current !== path2.dirname(current)) {
-    try {
-      return path2.join(fs2.realpathSync(current), ...missing);
-    } catch {
-      missing.unshift(path2.basename(current));
-      current = path2.dirname(current);
-    }
-  }
-  return abs;
-}
-function genericDir(dir) {
-  const normalized = resolveReal(dir);
-  if (normalized === path2.parse(normalized).root) return true;
-  const generic = ["/tmp", "/var", "/private", "/private/tmp", "/var/tmp", "/private/var"];
-  if (generic.includes(normalized)) return true;
-  try {
-    const tmp = resolveReal(os2.tmpdir());
-    if (normalized === tmp || normalized === path2.dirname(tmp)) return true;
-  } catch {
-  }
-  return false;
-}
-function isolatedStateRoots() {
-  const explicit = configuredEnv("TELEPATHY_HOME");
-  if (!explicit) return void 0;
-  const state = resolveReal(explicit);
-  let passwd = path2.resolve(os2.userInfo().homedir);
-  try {
-    passwd = fs2.realpathSync(passwd);
-  } catch {
-  }
-  if (state === resolveReal(path2.join(passwd, ".telepathy"))) return void 0;
-  const parent = path2.dirname(state);
-  const roots = [genericDir(parent) || parent === passwd ? state : parent];
-  let apparent = path2.resolve(os2.homedir());
-  try {
-    apparent = fs2.realpathSync(apparent);
-  } catch {
-  }
-  const covered = roots.some((root) => apparent === root || apparent.startsWith(root + path2.sep));
-  if (apparent !== passwd && !covered) roots.push(apparent);
-  return roots;
-}
-function inRoots(dir, roots) {
-  const resolved = resolveReal(dir);
-  return roots.some((root) => resolved === root || resolved.startsWith(root + path2.sep));
-}
-function outsideIsolatedHome(dir) {
-  const roots = isolatedStateRoots();
-  if (!roots) return false;
-  return !inRoots(dir, roots);
-}
-function readVersion(file) {
-  try {
-    const version2 = JSON.parse(fs2.readFileSync(file, "utf8")).version;
-    return typeof version2 === "string" ? version2 : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function builtVersion(dir) {
-  try {
-    return /^\s*(?:var )?VERSION = (?:true \? )?"(\d+\.\d+\.\d+[^"]*)"/m.exec(fs2.readFileSync(path2.join(dir, "dist", "server.mjs"), "utf8"))?.[1];
-  } catch {
-    return void 0;
-  }
-}
-var list = (dir) => {
-  try {
-    return fs2.readdirSync(dir);
-  } catch {
-    return [];
-  }
-};
-var versionParts = (v) => v.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
-function isNewer(a, b) {
-  const [x, y] = [versionParts(a), versionParts(b)];
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
-  }
-  return false;
-}
-function newestOf(installs) {
-  return installs.reduce((best, i) => !best || isNewer(i.version, best.version) ? i : best, void 0);
-}
-function claude() {
-  const configDir = process.env.CLAUDE_CONFIG_DIR || path2.join(home(), ".claude");
-  let plugins = {};
-  try {
-    plugins = JSON.parse(fs2.readFileSync(path2.join(configDir, "plugins", "installed_plugins.json"), "utf8")).plugins ?? {};
-  } catch {
-    return [];
-  }
-  return Object.entries(plugins).filter(([key]) => key.startsWith("telepathy@")).flatMap(
-    ([key, entries2]) => (entries2 ?? []).filter((e) => e.version && e.installPath).map((e) => ({ agent: "claude", version: e.version, dir: e.installPath, marketplace: key.slice("telepathy@".length) }))
-  );
-}
-var workbuddyDirs = () => [".workbuddy-ai", ".workbuddy"].map((dir) => path2.join(home(), dir));
-function buddy(agent) {
-  const dirs = agent === "workbuddy" ? workbuddyDirs() : [configuredEnv("CODEBUDDY_CONFIG_DIR") || path2.join(home(), ".codebuddy")];
-  return dirs.flatMap((dir) => {
-    const record2 = readJson(path2.join(dir, "plugins", "installed_plugins.json"));
-    return Object.entries(record2?.plugins ?? {}).filter(([key]) => key.startsWith("telepathy@")).flatMap(
-      ([key, entries2]) => (Array.isArray(entries2) ? entries2 : []).filter((e) => e.version && e.installPath).map((e) => ({ agent, version: e.version, dir: e.installPath, marketplace: key.slice("telepathy@".length) }))
-    );
-  });
-}
-function codex() {
-  const cache2 = path2.join(process.env.CODEX_HOME || path2.join(home(), ".codex"), "plugins", "cache");
-  return list(cache2).flatMap((marketplace) => {
-    const parent = path2.join(cache2, marketplace, "telepathy");
-    const newest = newestOf(list(parent).filter((v) => /^\d+\.\d+\.\d+/.test(v)).map((version2) => ({ agent: "codex", version: version2, dir: path2.join(parent, version2), marketplace })));
-    return newest ? [newest] : [];
-  });
-}
-function extension(agent) {
-  const dir = path2.join(home(), `.${agent}`, "extensions", "telepathy");
-  const version2 = readVersion(path2.join(dir, `${agent}-extension.json`));
-  return version2 ? [{ agent, version: version2, dir }] : [];
-}
-var COPILOT_MANIFESTS = [".github/plugin/plugin.json", ".plugin/plugin.json", "plugin.json", ".claude-plugin/plugin.json"];
-function manifestAt(dir) {
-  for (const rel of COPILOT_MANIFESTS) {
-    const body = readJson(path2.join(dir, rel));
-    if (!body) continue;
-    const name = typeof body.name === "string" ? body.name : void 0;
-    const version2 = typeof body.version === "string" ? body.version : void 0;
-    if (!name && !version2) continue;
-    return { name, version: version2 };
-  }
-  return void 0;
-}
-function asCopilotInstall(dir, marketplace, version2) {
-  const manifest = manifestAt(dir);
-  if (manifest?.name && manifest.name !== "telepathy") return void 0;
-  const found = manifest?.version ?? version2;
-  if (!found) return void 0;
-  const named = manifest?.name === "telepathy" || path2.basename(dir) === "telepathy" || !manifest && version2 !== void 0;
-  if (!named) return void 0;
-  return { agent: "copilot", version: found, dir, ...marketplace ? { marketplace } : {} };
-}
-function copilotTree(root) {
-  return list(root).flatMap((marketplace) => {
-    const marketName = marketplace === "_direct" ? void 0 : marketplace;
-    return list(path2.join(root, marketplace)).flatMap((child) => {
-      const install = asCopilotInstall(path2.join(root, marketplace, child), marketName);
-      return install ? [install] : [];
-    });
-  });
-}
-function stringField(record2, ...keys) {
-  for (const key of keys) {
-    const value = record2[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return void 0;
-}
-function installFromRecord(entry) {
-  if (!entry || typeof entry !== "object") return void 0;
-  const record2 = entry;
-  if (record2.name !== "telepathy" || record2.enabled === false) return void 0;
-  const source = record2.source;
-  let sourcePath;
-  if (source && typeof source === "object") {
-    const body = source;
-    const kind = typeof body.source === "string" ? body.source : "";
-    if (typeof body.path === "string" && (!kind || kind === "local" || kind === "directory")) sourcePath = body.path;
-  }
-  const dir = [stringField(record2, "cache_path", "cachePath"), sourcePath].find((candidate) => candidate && fs2.existsSync(candidate));
-  if (!dir) return void 0;
-  const marketplace = typeof record2.marketplace === "string" && record2.marketplace && record2.marketplace !== "local" ? record2.marketplace : void 0;
-  const version2 = typeof record2.version === "string" ? record2.version : void 0;
-  return asCopilotInstall(dir, marketplace, version2);
-}
-function installsFromConfigFile(file) {
-  const body = readJson(file);
-  if (!body) return [];
-  const lists = [body.installedPlugins, body.installed_plugins].filter(Array.isArray);
-  return lists.flatMap((list2) => list2.flatMap((entry) => {
-    const install = installFromRecord(entry);
-    return install ? [install] : [];
-  }));
-}
-function marketplaceDirs(file, base) {
-  const markets = readJson(file)?.extraKnownMarketplaces;
-  if (!markets || typeof markets !== "object") return [];
-  const dirs = [];
-  for (const value of Object.values(markets)) {
-    if (!value || typeof value !== "object") continue;
-    const source = value.source;
-    if (!source || typeof source !== "object") continue;
-    const body = source;
-    const kind = typeof body.source === "string" ? body.source : "";
-    if (typeof body.path !== "string" || !body.path) continue;
-    if (kind && kind !== "directory" && kind !== "local") continue;
-    dirs.push(path2.resolve(base, body.path));
-  }
-  return dirs;
-}
-function pluginsInFolder(dir, marketplace) {
-  const own = asCopilotInstall(dir, marketplace);
-  const children = list(dir).flatMap((child) => {
-    const install = asCopilotInstall(path2.join(dir, child), marketplace);
-    return install ? [install] : [];
-  });
-  return [...own ? [own] : [], ...children];
-}
-function launchCwd(argv = process.argv) {
-  let cwd = process.cwd();
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--cwd" && argv[i + 1] && !argv[i + 1].startsWith("--")) cwd = path2.resolve(argv[++i]);
-    else if (arg.startsWith("--cwd=")) cwd = path2.resolve(arg.slice("--cwd=".length));
-  }
-  return cwd;
-}
-function pluginDirsFromArgv(argv = process.argv) {
-  const cwd = launchCwd(argv);
-  const dirs = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--plugin-dir" && argv[i + 1] && !argv[i + 1].startsWith("-")) dirs.push(path2.resolve(cwd, argv[++i]));
-    else if (arg.startsWith("--plugin-dir=")) dirs.push(path2.resolve(cwd, arg.slice("--plugin-dir=".length)));
-  }
-  return dirs;
-}
-function copilotConfigDirs() {
-  const dirs = [];
-  const add = (dir) => {
-    if (!dir) return;
-    const resolved = path2.resolve(dir);
-    if (!dirs.includes(resolved)) dirs.push(resolved);
-  };
-  add(configuredEnv("COPILOT_HOME"));
-  add(path2.join(home(), ".copilot"));
-  add(configuredEnv("TELEPATHY_HOME") ? path2.join(configuredEnv("TELEPATHY_HOME"), ".copilot") : void 0);
-  for (const root of isolatedStateRoots() ?? []) add(path2.join(root, ".copilot"));
-  return dirs;
-}
-function dedupeInstalls(installs) {
-  const byDir = /* @__PURE__ */ new Map();
-  for (const install of installs) {
-    let key = install.dir;
-    try {
-      key = resolveReal(install.dir);
-    } catch {
-    }
-    const prev = byDir.get(key);
-    if (!prev || install.marketplace && !prev.marketplace && !isNewer(prev.version, install.version) || isNewer(install.version, prev.version)) {
-      byDir.set(key, install);
-    }
-  }
-  return [...byDir.values()];
-}
-function copilot() {
-  const configs = copilotConfigDirs();
-  const fromConfigs = configs.flatMap((dir) => [
-    ...copilotTree(path2.join(dir, "installed-plugins")),
-    ...installsFromConfigFile(path2.join(dir, "config.json")),
-    ...installsFromConfigFile(path2.join(dir, "settings.json")),
-    ...marketplaceDirs(path2.join(dir, "settings.json"), dir).flatMap((folder2) => pluginsInFolder(folder2))
-  ]);
-  const cwd = launchCwd();
-  const projectSettings = [path2.join(cwd, ".github", "copilot", "settings.json"), path2.join(cwd, ".github", "copilot", "settings.local.json")];
-  const fromProject = projectSettings.flatMap((file) => [
-    ...installsFromConfigFile(file),
-    ...marketplaceDirs(file, cwd).flatMap((folder2) => pluginsInFolder(folder2))
-  ]);
-  const fromArgs = pluginDirsFromArgv().flatMap((dir) => pluginsInFolder(dir));
-  return dedupeInstalls([...fromConfigs, ...fromProject, ...fromArgs]);
-}
-function devin() {
-  const cache2 = path2.join(dataHome(), "devin", "cli", "plugins", "cache");
-  const found = list(cache2).filter((name) => /telepathy/i.test(name)).flatMap(
-    (name) => list(path2.join(cache2, name)).flatMap((version2) => {
-      const dir = path2.join(cache2, name, version2);
-      const manifest = readVersion(path2.join(dir, ".devin-plugin", "plugin.json"));
-      return manifest ? [{ agent: "devin", version: manifest, dir }] : [];
-    })
-  );
-  const newest = newestOf(found);
-  return newest ? [newest] : [];
-}
-function antigravity() {
-  const dirs = [
-    path2.join(home(), ".gemini", "config", "plugins", "telepathy"),
-    path2.join(home(), ".gemini", "antigravity-cli", "plugins", "telepathy")
-  ];
-  const found = dirs.flatMap((dir) => {
-    const version2 = builtVersion(dir);
-    return version2 ? [{ agent: "antigravity", version: version2, dir }] : [];
-  });
-  const newest = newestOf(found);
-  return newest ? [newest] : [];
-}
-var kimiHome = () => process.env.KIMI_CODE_HOME || path2.join(home(), ".kimi-code");
-function readKimiInstalled() {
-  const file = readJson(path2.join(kimiHome(), "plugins", "installed.json"));
-  if (!file || !Array.isArray(file.plugins)) return void 0;
-  return { version: file.version ?? 1, plugins: file.plugins };
-}
-function kimi() {
-  const entry = readKimiInstalled()?.plugins.find((plugin) => plugin?.id === "telepathy");
-  if (!entry || typeof entry.root !== "string") return [];
-  const version2 = readVersion(path2.join(entry.root, ".kimi-plugin", "plugin.json"));
-  return version2 ? [{ agent: "kimi", version: version2, dir: entry.root }] : [];
-}
-function opencodeNpmCache() {
-  const npm = path2.join(cacheHome(), "opencode", "npm");
-  return list(npm).filter((name) => /telepathy/i.test(name)).flatMap((name) => list(path2.join(npm, name)).map((install) => path2.join(npm, name, install, "node_modules", "telepathy"))).filter((dir) => fs2.existsSync(path2.join(dir, "package.json")));
-}
-var isOpencodeNpmInstall = (install) => install.agent === "opencode" && install.dir.startsWith(path2.join(cacheHome(), "opencode", "npm") + path2.sep);
-function packageCache(agent) {
-  const packages = path2.join(cacheHome(), agent, "packages");
-  const candidates = agent === "opencode" ? [...opencodeNpmCache(), ...list(packages).filter((name) => name.startsWith("telepathy@")).flatMap((name) => {
-    const found2 = [];
-    const walk = (dir, depth) => {
-      if (fs2.existsSync(path2.join(dir, "node_modules", "telepathy", "package.json"))) found2.push(path2.join(dir, "node_modules", "telepathy"));
-      else if (depth < 4) for (const sub of list(dir)) walk(path2.join(dir, sub), depth + 1);
-    };
-    walk(path2.join(packages, name), 0);
-    return found2;
-  })] : list(path2.join(packages, "git")).filter((name) => /telepathy/i.test(name) && !name.endsWith(".json")).map((name) => path2.join(packages, "git", name));
-  const found = candidates.flatMap((dir) => {
-    const version2 = readVersion(path2.join(dir, "package.json"));
-    return version2 ? [{ agent, version: version2, dir }] : [];
-  });
-  const newest = newestOf(found);
-  return newest ? [newest] : [];
-}
-function grok() {
-  const root = path2.join(process.env.GROK_HOME || path2.join(home(), ".grok"), "installed-plugins");
-  const registry2 = readJson(path2.join(root, "registry.json"));
-  return Object.values(registry2?.repos ?? {}).flatMap((repo) => {
-    if (!repo.plugins?.telepathy || !repo.path || path2.dirname(repo.path) !== root) return [];
-    for (const dir of [repo.path, path2.join(repo.path, "plugin")]) {
-      const manifest = readJson(path2.join(dir, ".grok-plugin/plugin.json"));
-      if (manifest?.name === "telepathy" && manifest.version) return [{ agent: "grok", dir, version: manifest.version }];
-    }
-    return [];
-  });
-}
-function cursor() {
-  const cache2 = path2.join(home(), ".cursor", "plugins", "cache");
-  return list(cache2).flatMap((marketplace) => {
-    const parent = path2.join(cache2, marketplace, "telepathy");
-    const newest = newestOf(list(parent).flatMap((hash) => {
-      const dir = path2.join(parent, hash);
-      const manifest = readJson(path2.join(dir, ".cursor-plugin/plugin.json"));
-      return manifest?.name === "telepathy" && manifest.version ? [{ agent: "cursor", dir, marketplace, version: manifest.version }] : [];
-    }));
-    return newest ? [newest] : [];
-  });
-}
-function findInstalls() {
-  return [
-    ...claude(),
-    ...codex(),
-    ...extension("qwen"),
-    ...copilot(),
-    ...grok(),
-    ...cursor(),
-    ...devin(),
-    ...antigravity(),
-    ...packageCache("opencode"),
-    ...packageCache("kilo"),
-    ...kimi(),
-    ...buddy("codebuddy"),
-    ...buddy("workbuddy")
-  ];
-}
-function installsInScope(installs = findInstalls()) {
-  const roots = isolatedStateRoots();
-  if (!roots) return installs;
-  return installs.filter((install) => inRoots(install.dir, roots));
-}
-
-// src/core/plugin-files.ts
-var errorText = (err) => err instanceof Error ? err.message : String(err);
-function installedCopy(previous, installs = installsInScope()) {
-  const app = (i) => i.agent === "workbuddy" ? path3.resolve(i.dir).split(path3.join("plugins", "cache"))[0] : "";
-  const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace && app(i) === app(previous));
-  return candidates.find((i) => path3.resolve(i.dir) === path3.resolve(previous.dir)) ?? (candidates.length === 1 ? candidates[0] : void 0);
-}
-var runtimeFiles = [
-  "dist/server.mjs",
-  "dist/hook.mjs",
-  "dist/agent.mjs",
-  "dist/web.mjs",
-  "dist/opencode.mjs",
-  "plugin/dist/server.mjs",
-  "plugin/dist/agent.mjs",
-  "plugin/dist/opencode.mjs",
-  "plugin/dist/web.mjs"
-];
-function verifyReplacement(install, target) {
-  const files = runtimeFiles.filter((file) => fs3.existsSync(path3.join(install.dir, file)));
-  return (next) => {
-    if (!next || !fs3.existsSync(next.dir)) throw new Error("plugin missing after update");
-    if (!isNewer(next.version, install.version) || target && isNewer(target, next.version)) {
-      throw new Error("found " + next.version + " after update, expected " + (target ?? "a newer version"));
-    }
-    for (const file of files) {
-      const stat = fs3.statSync(path3.join(next.dir, file), { throwIfNoEntry: false });
-      if (!stat?.isFile() || !stat.size) throw new Error("incomplete plugin, missing " + file);
-    }
-    if (install.agent === "codex" && files.length) {
-      const manifest = readJson(path3.join(next.dir, ".codex-plugin/plugin.json"));
-      if (manifest?.version !== next.version) throw new Error("Codex manifest does not match the installed version");
-    }
-  };
-}
-var version = /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/;
-var copy = (src, dest) => fs3.cpSync(src, dest, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
-var folder = (dir) => fs3.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
-function swapFolder(src, dest, verify) {
-  const parent = ensureDir(path3.dirname(dest));
-  const temp = fs3.mkdtempSync(path3.join(parent, ".tp-swap-"));
-  const next = path3.join(temp, "next");
-  const prior = path3.join(temp, "prior");
-  try {
-    copy(src, next);
-    if (fs3.existsSync(dest)) fs3.renameSync(dest, prior);
-    try {
-      fs3.renameSync(next, dest);
-      verify?.();
-    } catch (err) {
-      if (!fs3.existsSync(next) && fs3.existsSync(dest)) fs3.renameSync(dest, next);
-      if (fs3.existsSync(prior)) fs3.renameSync(prior, dest);
-      throw err;
-    }
-    fs3.rmSync(prior, { recursive: true, force: true });
-  } finally {
-    if (!fs3.existsSync(prior)) fs3.rmSync(temp, { recursive: true, force: true });
-  }
-}
-function managed(install) {
-  const { dir, agent } = install;
-  if (!folder(dir) || outsideIsolatedHome(dir)) return;
-  if (agent === "qwen" || agent === "antigravity") return "fixed";
-  if (agent === "copilot" && path3.basename(dir) === "telepathy" && path3.basename(path3.dirname(path3.dirname(dir))) === "installed-plugins") return "fixed";
-  if (agent === "grok") {
-    const repo = path3.basename(dir) === "plugin" ? path3.dirname(dir) : dir;
-    if (path3.basename(path3.dirname(repo)) === "installed-plugins") return "fixed";
-  }
-  if (agent === "cursor" && path3.basename(path3.dirname(dir)) === "telepathy") return "versions";
-  if (!version.test(path3.basename(dir))) return;
-  const parent = path3.dirname(dir);
-  if (agent === "devin" && /telepathy/i.test(path3.basename(parent))) return "versions";
-  if (agent === "codex" && path3.basename(parent) === "telepathy") return "versions";
-  if ((agent === "codebuddy" || agent === "workbuddy") && path3.basename(parent) === "telepathy" && path3.basename(path3.dirname(path3.dirname(parent))) === "cache") return "versions";
-  if (agent === "claude") {
-    const cache2 = path3.join(process.env.CLAUDE_CONFIG_DIR || path3.join(os3.homedir(), ".claude"), "plugins", "cache");
-    if (path3.basename(parent) === "telepathy" && path3.dirname(path3.dirname(parent)) === cache2) return "versions";
-  }
-}
-async function protectPlugin(install, target, change) {
-  const mode = managed(install);
-  const verify = verifyReplacement(install, target);
-  const parent = path3.dirname(install.dir);
-  const saved = /* @__PURE__ */ new Map();
-  const isRelease = (name) => install.agent === "cursor" ? /^[a-f0-9]{40}$/i.test(name) : version.test(name);
-  const root = fs3.mkdtempSync(path3.join(ensureDir(stateDir()), "update-"));
-  const registry2 = path3.join(process.env.CLAUDE_CONFIG_DIR || path3.join(os3.homedir(), ".claude"), "plugins/installed_plugins.json");
-  const key = "telepathy@" + install.marketplace;
-  const entry = mode && install.agent === "claude" ? readJson(registry2)?.plugins?.[key] : void 0;
-  let preserve = false;
-  try {
-    const versions = mode === "versions" ? fs3.readdirSync(parent).filter(isRelease) : [];
-    const dirs = mode === "fixed" ? [install.dir] : versions.map((name) => path3.join(parent, name));
-    for (const dir of dirs) {
-      if (!folder(dir)) continue;
-      const to = path3.join(root, String(saved.size));
-      copy(dir, to);
-      saved.set(dir, to);
-    }
-    let result;
-    try {
-      result = await change();
-      if (result.ok) verify(installedCopy(install));
-    } catch (e) {
-      result = { ok: false, output: errorText(e) };
-    }
-    try {
-      if (!result.ok && mode === "versions" && folder(parent)) {
-        for (const v of fs3.readdirSync(parent)) {
-          if (!isRelease(v) || versions.includes(v)) continue;
-          const dir = path3.join(parent, v);
-          if (folder(dir)) fs3.rmSync(dir, { recursive: true, force: true });
-        }
-      }
-      for (const [dir, backup] of saved) {
-        if (!fs3.existsSync(dir) || !result.ok && !result.held && dir === install.dir) {
-          swapFolder(backup, dir);
-        } else if (mode === "versions" && folder(dir)) {
-          for (const file of runtimeFiles) {
-            const source = path3.join(backup, file);
-            const dest = path3.join(dir, file);
-            if (fs3.existsSync(source) && !fs3.existsSync(dest)) {
-              ensureDir(path3.dirname(dest));
-              fs3.copyFileSync(source, dest, fs3.constants.COPYFILE_EXCL);
-            }
-          }
-        }
-      }
-      if (!result.ok && entry && !outsideIsolatedHome(registry2)) {
-        const current = readJson(registry2);
-        if (current?.plugins && JSON.stringify(current.plugins[key]) !== JSON.stringify(entry)) {
-          current.plugins[key] = entry;
-          writeJsonAtomic(registry2, current);
-        }
-      }
-    } catch (e) {
-      preserve = true;
-      throw new Error("could not restore plugin files (" + errorText(e) + "), backup kept in " + root);
-    }
-    return result;
-  } finally {
-    if (!preserve) fs3.rmSync(root, { force: true, recursive: true });
-  }
-}
-
-// src/core/sandbox-launch.ts
-import fs4 from "node:fs";
-import os4 from "node:os";
-import path4 from "node:path";
-function inTestSandbox() {
-  return process.env.TELEPATHY_SANDBOX === "1";
-}
-function realpathOr(file) {
-  try {
-    return fs4.realpathSync(file);
-  } catch {
-    return path4.resolve(file);
-  }
-}
-function resolveOnPath(cmd, env = process.env) {
-  if (cmd.includes("/") || cmd.includes("\\")) {
-    const abs = path4.resolve(cmd);
-    return fs4.existsSync(abs) ? abs : void 0;
-  }
-  for (const dir of (env.PATH ?? "").split(path4.delimiter)) {
-    if (!dir) continue;
-    const candidate = path4.join(dir, cmd);
-    if (fs4.existsSync(candidate)) return candidate;
-  }
-  return void 0;
-}
-function sandboxAllowsExecutable(file) {
-  if (!inTestSandbox()) return true;
-  const resolved = realpathOr(file);
-  const configured = process.env.TELEPATHY_CODEX_BIN;
-  if (configured && realpathOr(configured) === resolved) return true;
-  const tmp = realpathOr(os4.tmpdir());
-  return resolved === tmp || resolved.startsWith(tmp + path4.sep);
-}
-function sandboxSpawnBlock(cmd, env = process.env) {
-  if (!inTestSandbox()) return void 0;
-  const resolved = resolveOnPath(cmd, env);
-  if (!resolved || sandboxAllowsExecutable(resolved)) return void 0;
-  return `refusing to run ${resolved} from a test sandbox`;
-}
-
-// src/cli-self-update.ts
-var PACKAGE = "telepathy-cli";
-var registry = () => (process.env.TELEPATHY_NPM_REGISTRY || "https://registry.npmjs.org").replace(/\/$/, "");
-function globalCliDir() {
-  if (inTestSandbox()) {
-    const npm = resolveOnPath("npm");
-    if (!npm || !isolatedStateRoots() || outsideIsolatedHome(npm) || sandboxSpawnBlock("npm")) return void 0;
-  }
-  let root;
-  try {
-    root = execFileSync("npm", ["root", "-g"], { encoding: "utf8", timeout: 15e3, stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return void 0;
-  }
-  const dir = path5.join(root, PACKAGE);
-  try {
-    const name = JSON.parse(fs5.readFileSync(path5.join(dir, "package.json"), "utf8")).name;
-    return name === PACKAGE && !outsideIsolatedHome(dir) && fs5.lstatSync(dir).isDirectory() ? dir : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function installedVersion(dir) {
-  try {
-    const version2 = JSON.parse(fs5.readFileSync(path5.join(dir, "package.json"), "utf8")).version;
-    return typeof version2 === "string" ? version2 : void 0;
-  } catch {
-    return void 0;
-  }
-}
-async function latestCliVersion() {
-  const res = await fetch(`${registry()}/${PACKAGE}/latest`, { signal: AbortSignal.timeout(8e3), headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`npm registry returned ${res.status}`);
-  const version2 = (await res.json()).version;
-  if (typeof version2 !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version2)) throw new Error("npm registry has no version for telepathy-cli");
-  return version2.trim();
-}
-async function updateGlobalCli(options = {}) {
-  const dir = globalCliDir();
-  if (!dir) return void 0;
-  const current = installedVersion(dir);
-  let latest;
-  try {
-    latest = await latestCliVersion();
-  } catch (err) {
-    return { ok: false, line: `telepathy CLI: could not check npm (${err.message})` };
-  }
-  if (current && !isNewer(latest, current)) return { ok: true, line: `telepathy CLI: ${current}, current` };
-  if (options.dryRun) return { ok: true, line: `telepathy CLI: \`npm install -g ${PACKAGE}@${latest}\` (installed ${current ?? "unknown"})` };
-  let stage;
-  const check = (d) => {
-    const pkg = JSON.parse(fs5.readFileSync(path5.join(d, "package.json"), "utf8"));
-    if (pkg.name !== PACKAGE || pkg.version !== latest || pkg.bin?.telepathy !== "dist/telepathy.mjs" || Object.keys(pkg.dependencies ?? {}).length) throw new Error("unexpected CLI package layout");
-    const entry = path5.join(d, "dist/telepathy.mjs");
-    if (!fs5.lstatSync(entry).isFile()) throw new Error("missing CLI bundle");
-    const reported = execFileSync(process.execPath, [entry, "--version"], {
-      env: { ...process.env, TELEPATHY_AUTO_UPDATE: "0" },
-      encoding: "utf8",
-      timeout: 15e3,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    if (reported.trim() !== latest) throw new Error("CLI version verification failed");
-  };
-  try {
-    stage = fs5.mkdtempSync(path5.join(path5.dirname(dir), ".telepathy-cli-"));
-    const result = await runHarnessCommand({
-      cmd: "npm",
-      args: ["install", "-g", PACKAGE + "@" + latest, "--prefix", stage, "--ignore-scripts", "--no-fund", "--no-audit", "--registry", registry()]
-    });
-    if (!result.ok) throw new Error(result.output.trim().split("\n").at(-1) || "npm install failed");
-    const next = path5.join(stage, process.platform === "win32" ? "" : "lib", "node_modules", PACKAGE);
-    check(next);
-    swapFolder(next, dir, () => check(dir));
-    return { ok: true, line: `telepathy CLI: ${current ?? "unknown"} \u2192 ${latest}` };
-  } catch (err) {
-    return { ok: false, line: `telepathy CLI: update failed (${errorText(err)})` };
-  } finally {
-    if (stage) fs5.rmSync(stage, { recursive: true, force: true });
-  }
-}
 
 // src/core/agents.ts
 var AGENT_IDS = [
@@ -827,25 +119,71 @@ var SESSION_MARKERS = [
   "CODEBUDDY_PROJECT_DIR",
   ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
 ];
-
-// src/cli/harnesses.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import fs7 from "node:fs";
-import path7 from "node:path";
+function withoutSessionMarkers(env) {
+  const out = { ...env };
+  if (env.WORKBUDDY_STARTUP_PID) {
+    for (const name of Object.keys(out)) if (/^(WORK|CODE)BUDDY_/.test(name)) delete out[name];
+  }
+  for (const name of SESSION_MARKERS) delete out[name];
+  return out;
+}
 
 // src/core/workbuddy-cli.ts
-import fs6 from "node:fs";
-import os5 from "node:os";
-import path6 from "node:path";
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+
+// src/core/sandbox-launch.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+function inTestSandbox() {
+  return process.env.TELEPATHY_SANDBOX === "1";
+}
+function realpathOr(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+function resolveOnPath(cmd, env = process.env) {
+  if (cmd.includes("/") || cmd.includes("\\")) {
+    const abs = path.resolve(cmd);
+    return fs.existsSync(abs) ? abs : void 0;
+  }
+  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, cmd);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return void 0;
+}
+function sandboxAllowsExecutable(file) {
+  if (!inTestSandbox()) return true;
+  const resolved = realpathOr(file);
+  const configured = process.env.TELEPATHY_CODEX_BIN;
+  if (configured && realpathOr(configured) === resolved) return true;
+  const tmp = realpathOr(os.tmpdir());
+  return resolved === tmp || resolved.startsWith(tmp + path.sep);
+}
+function sandboxSpawnBlock(cmd, env = process.env) {
+  if (!inTestSandbox()) return void 0;
+  const resolved = resolveOnPath(cmd, env);
+  if (!resolved || sandboxAllowsExecutable(resolved)) return void 0;
+  return `refusing to run ${resolved} from a test sandbox`;
+}
+
+// src/core/workbuddy-cli.ts
 var APPS = [
   { name: "WorkBuddy AI.app", dir: ".workbuddy-ai" },
   { name: "WorkBuddy.app", dir: ".workbuddy" }
 ];
-var appRoots = () => inTestSandbox() ? [process.env.TELEPATHY_WORKBUDDY_APPS ?? ""].filter(Boolean) : ["/Applications", path6.join(os5.homedir(), "Applications")];
+var appRoots = () => inTestSandbox() ? [process.env.TELEPATHY_WORKBUDDY_APPS ?? ""].filter(Boolean) : ["/Applications", path2.join(os2.homedir(), "Applications")];
 function workbuddyApps(roots = appRoots()) {
   return APPS.flatMap(({ name, dir }) => {
-    const cli = roots.map((root) => path6.join(root, name, "Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy")).find((file) => fs6.existsSync(file));
-    return cli ? [{ cli, configDir: path6.join(os5.homedir(), dir) }] : [];
+    const cli = roots.map((root) => path2.join(root, name, "Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy")).find((file) => fs2.existsSync(file));
+    return cli ? [{ cli, configDir: path2.join(os2.homedir(), dir) }] : [];
   });
 }
 var workbuddyStep = (app, args) => ({
@@ -853,7 +191,7 @@ var workbuddyStep = (app, args) => ({
   args,
   env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1", CODEBUDDY_CONFIG_DIR: app.configDir }
 });
-var workbuddyAppOf = (pluginDir, apps = workbuddyApps()) => apps.find((app) => path6.resolve(pluginDir).startsWith(app.configDir + path6.sep));
+var workbuddyAppOf = (pluginDir, apps = workbuddyApps()) => apps.find((app) => path2.resolve(pluginDir).startsWith(app.configDir + path2.sep));
 var buddyFailed = (output) => /✘|Authentication required|is not installed|not found|^\s*(Error|Failed)\b/m.test(output);
 
 // src/cli/harnesses.ts
@@ -1052,8 +390,8 @@ var HARNESSES = [
 var harnesses = () => HARNESSES;
 function binPath(cmd, env = process.env) {
   try {
-    const found = execFileSync2(process.platform === "win32" ? "where" : "which", [cmd], { env, encoding: "utf8" }).split("\n")[0].trim();
-    return found ? fs7.realpathSync(found) : void 0;
+    const found = execFileSync(process.platform === "win32" ? "where" : "which", [cmd], { env, encoding: "utf8" }).split("\n")[0].trim();
+    return found ? fs3.realpathSync(found) : void 0;
   } catch {
     return void 0;
   }
@@ -1061,11 +399,837 @@ function binPath(cmd, env = process.env) {
 function retiredAdapter(acp, env = process.env) {
   if (!acp.replaces) return void 0;
   const found = binPath(acp.bin, env);
-  return found && found.split(path7.sep).join("/").includes(`/node_modules/${acp.replaces}/`) ? acp.replaces : void 0;
+  return found && found.split(path3.sep).join("/").includes(`/node_modules/${acp.replaces}/`) ? acp.replaces : void 0;
+}
+
+// src/cli/launch.ts
+import path6 from "node:path";
+
+// src/core/installs.ts
+import fs5 from "node:fs";
+import os4 from "node:os";
+import path5 from "node:path";
+
+// src/core/paths.ts
+import fs4 from "node:fs";
+import os3 from "node:os";
+import path4 from "node:path";
+var UNEXPANDED = /^\$\{[^}]+\}$/;
+function scrubPlaceholderEnv(env = process.env) {
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === "string" && UNEXPANDED.test(value.trim())) delete env[key];
+  }
+}
+scrubPlaceholderEnv();
+function configuredEnv(name, env = process.env) {
+  const value = env[name]?.trim();
+  if (!value || UNEXPANDED.test(value)) return void 0;
+  return value;
+}
+function envDurationMs(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return n;
+}
+function stateDir() {
+  return configuredEnv("TELEPATHY_HOME") || path4.join(os3.homedir(), ".telepathy");
+}
+function ensureDir(dir) {
+  fs4.mkdirSync(dir, { recursive: true, mode: 448 });
+  return dir;
+}
+function writeJsonAtomic(file, value) {
+  ensureDir(path4.dirname(file));
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs4.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+    fs4.renameSync(tmp, file);
+  } catch (err) {
+    fs4.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+function readJson(file) {
+  try {
+    return JSON.parse(fs4.readFileSync(file, "utf8"));
+  } catch {
+    return void 0;
+  }
+}
+
+// src/core/installs.ts
+var home = () => os4.homedir();
+var cacheHome = () => process.env.XDG_CACHE_HOME || path5.join(home(), ".cache");
+var dataHome = () => process.env.XDG_DATA_HOME || path5.join(home(), ".local", "share");
+function resolveReal(dir) {
+  const abs = path5.resolve(dir);
+  const missing = [];
+  let current = abs;
+  while (current !== path5.dirname(current)) {
+    try {
+      return path5.join(fs5.realpathSync(current), ...missing);
+    } catch {
+      missing.unshift(path5.basename(current));
+      current = path5.dirname(current);
+    }
+  }
+  return abs;
+}
+function genericDir(dir) {
+  const normalized = resolveReal(dir);
+  if (normalized === path5.parse(normalized).root) return true;
+  const generic = ["/tmp", "/var", "/private", "/private/tmp", "/var/tmp", "/private/var"];
+  if (generic.includes(normalized)) return true;
+  try {
+    const tmp = resolveReal(os4.tmpdir());
+    if (normalized === tmp || normalized === path5.dirname(tmp)) return true;
+  } catch {
+  }
+  return false;
+}
+function isolatedStateRoots() {
+  const explicit = configuredEnv("TELEPATHY_HOME");
+  if (!explicit) return void 0;
+  const state = resolveReal(explicit);
+  let passwd = path5.resolve(os4.userInfo().homedir);
+  try {
+    passwd = fs5.realpathSync(passwd);
+  } catch {
+  }
+  if (state === resolveReal(path5.join(passwd, ".telepathy"))) return void 0;
+  const parent = path5.dirname(state);
+  const roots = [genericDir(parent) || parent === passwd ? state : parent];
+  let apparent = path5.resolve(os4.homedir());
+  try {
+    apparent = fs5.realpathSync(apparent);
+  } catch {
+  }
+  const covered = roots.some((root) => apparent === root || apparent.startsWith(root + path5.sep));
+  if (apparent !== passwd && !covered) roots.push(apparent);
+  return roots;
+}
+function inRoots(dir, roots) {
+  const resolved = resolveReal(dir);
+  return roots.some((root) => resolved === root || resolved.startsWith(root + path5.sep));
+}
+function outsideIsolatedHome(dir) {
+  const roots = isolatedStateRoots();
+  if (!roots) return false;
+  return !inRoots(dir, roots);
+}
+function readVersion(file) {
+  try {
+    const version2 = JSON.parse(fs5.readFileSync(file, "utf8")).version;
+    return typeof version2 === "string" ? version2 : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function builtVersion(dir) {
+  try {
+    return /^\s*(?:var )?VERSION = (?:true \? )?"(\d+\.\d+\.\d+[^"]*)"/m.exec(fs5.readFileSync(path5.join(dir, "dist", "server.mjs"), "utf8"))?.[1];
+  } catch {
+    return void 0;
+  }
+}
+var list = (dir) => {
+  try {
+    return fs5.readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
+var versionParts = (v) => v.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
+function isNewer(a, b) {
+  const [x, y] = [versionParts(a), versionParts(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  }
+  return false;
+}
+function newestOf(installs) {
+  return installs.reduce((best, i) => !best || isNewer(i.version, best.version) ? i : best, void 0);
+}
+function claude() {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path5.join(home(), ".claude");
+  let plugins = {};
+  try {
+    plugins = JSON.parse(fs5.readFileSync(path5.join(configDir, "plugins", "installed_plugins.json"), "utf8")).plugins ?? {};
+  } catch {
+    return [];
+  }
+  return Object.entries(plugins).filter(([key]) => key.startsWith("telepathy@")).flatMap(
+    ([key, entries2]) => (entries2 ?? []).filter((e) => e.version && e.installPath).map((e) => ({ agent: "claude", version: e.version, dir: e.installPath, marketplace: key.slice("telepathy@".length) }))
+  );
+}
+var workbuddyDirs = () => [".workbuddy-ai", ".workbuddy"].map((dir) => path5.join(home(), dir));
+function buddy(agent) {
+  const dirs = agent === "workbuddy" ? workbuddyDirs() : [configuredEnv("CODEBUDDY_CONFIG_DIR") || path5.join(home(), ".codebuddy")];
+  return dirs.flatMap((dir) => {
+    const record2 = readJson(path5.join(dir, "plugins", "installed_plugins.json"));
+    return Object.entries(record2?.plugins ?? {}).filter(([key]) => key.startsWith("telepathy@")).flatMap(
+      ([key, entries2]) => (Array.isArray(entries2) ? entries2 : []).filter((e) => e.version && e.installPath).map((e) => ({ agent, version: e.version, dir: e.installPath, marketplace: key.slice("telepathy@".length) }))
+    );
+  });
+}
+function codex() {
+  const cache2 = path5.join(process.env.CODEX_HOME || path5.join(home(), ".codex"), "plugins", "cache");
+  return list(cache2).flatMap((marketplace) => {
+    const parent = path5.join(cache2, marketplace, "telepathy");
+    const newest = newestOf(list(parent).filter((v) => /^\d+\.\d+\.\d+/.test(v)).map((version2) => ({ agent: "codex", version: version2, dir: path5.join(parent, version2), marketplace })));
+    return newest ? [newest] : [];
+  });
+}
+function extension(agent) {
+  const dir = path5.join(home(), `.${agent}`, "extensions", "telepathy");
+  const version2 = readVersion(path5.join(dir, `${agent}-extension.json`));
+  return version2 ? [{ agent, version: version2, dir }] : [];
+}
+var COPILOT_MANIFESTS = [".github/plugin/plugin.json", ".plugin/plugin.json", "plugin.json", ".claude-plugin/plugin.json"];
+function manifestAt(dir) {
+  for (const rel of COPILOT_MANIFESTS) {
+    const body = readJson(path5.join(dir, rel));
+    if (!body) continue;
+    const name = typeof body.name === "string" ? body.name : void 0;
+    const version2 = typeof body.version === "string" ? body.version : void 0;
+    if (!name && !version2) continue;
+    return { name, version: version2 };
+  }
+  return void 0;
+}
+function asCopilotInstall(dir, marketplace, version2) {
+  const manifest = manifestAt(dir);
+  if (manifest?.name && manifest.name !== "telepathy") return void 0;
+  const found = manifest?.version ?? version2;
+  if (!found) return void 0;
+  const named = manifest?.name === "telepathy" || path5.basename(dir) === "telepathy" || !manifest && version2 !== void 0;
+  if (!named) return void 0;
+  return { agent: "copilot", version: found, dir, ...marketplace ? { marketplace } : {} };
+}
+function copilotTree(root) {
+  return list(root).flatMap((marketplace) => {
+    const marketName = marketplace === "_direct" ? void 0 : marketplace;
+    return list(path5.join(root, marketplace)).flatMap((child) => {
+      const install = asCopilotInstall(path5.join(root, marketplace, child), marketName);
+      return install ? [install] : [];
+    });
+  });
+}
+function stringField(record2, ...keys) {
+  for (const key of keys) {
+    const value = record2[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return void 0;
+}
+function installFromRecord(entry) {
+  if (!entry || typeof entry !== "object") return void 0;
+  const record2 = entry;
+  if (record2.name !== "telepathy" || record2.enabled === false) return void 0;
+  const source = record2.source;
+  let sourcePath;
+  if (source && typeof source === "object") {
+    const body = source;
+    const kind = typeof body.source === "string" ? body.source : "";
+    if (typeof body.path === "string" && (!kind || kind === "local" || kind === "directory")) sourcePath = body.path;
+  }
+  const dir = [stringField(record2, "cache_path", "cachePath"), sourcePath].find((candidate) => candidate && fs5.existsSync(candidate));
+  if (!dir) return void 0;
+  const marketplace = typeof record2.marketplace === "string" && record2.marketplace && record2.marketplace !== "local" ? record2.marketplace : void 0;
+  const version2 = typeof record2.version === "string" ? record2.version : void 0;
+  return asCopilotInstall(dir, marketplace, version2);
+}
+function installsFromConfigFile(file) {
+  const body = readJson(file);
+  if (!body) return [];
+  const lists = [body.installedPlugins, body.installed_plugins].filter(Array.isArray);
+  return lists.flatMap((list2) => list2.flatMap((entry) => {
+    const install = installFromRecord(entry);
+    return install ? [install] : [];
+  }));
+}
+function marketplaceDirs(file, base) {
+  const markets = readJson(file)?.extraKnownMarketplaces;
+  if (!markets || typeof markets !== "object") return [];
+  const dirs = [];
+  for (const value of Object.values(markets)) {
+    if (!value || typeof value !== "object") continue;
+    const source = value.source;
+    if (!source || typeof source !== "object") continue;
+    const body = source;
+    const kind = typeof body.source === "string" ? body.source : "";
+    if (typeof body.path !== "string" || !body.path) continue;
+    if (kind && kind !== "directory" && kind !== "local") continue;
+    dirs.push(path5.resolve(base, body.path));
+  }
+  return dirs;
+}
+function pluginsInFolder(dir, marketplace) {
+  const own = asCopilotInstall(dir, marketplace);
+  const children = list(dir).flatMap((child) => {
+    const install = asCopilotInstall(path5.join(dir, child), marketplace);
+    return install ? [install] : [];
+  });
+  return [...own ? [own] : [], ...children];
+}
+function launchCwd(argv = process.argv) {
+  let cwd = process.cwd();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--cwd" && argv[i + 1] && !argv[i + 1].startsWith("--")) cwd = path5.resolve(argv[++i]);
+    else if (arg.startsWith("--cwd=")) cwd = path5.resolve(arg.slice("--cwd=".length));
+  }
+  return cwd;
+}
+function pluginDirsFromArgv(argv = process.argv) {
+  const cwd = launchCwd(argv);
+  const dirs = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--plugin-dir" && argv[i + 1] && !argv[i + 1].startsWith("-")) dirs.push(path5.resolve(cwd, argv[++i]));
+    else if (arg.startsWith("--plugin-dir=")) dirs.push(path5.resolve(cwd, arg.slice("--plugin-dir=".length)));
+  }
+  return dirs;
+}
+function copilotConfigDirs() {
+  const dirs = [];
+  const add = (dir) => {
+    if (!dir) return;
+    const resolved = path5.resolve(dir);
+    if (!dirs.includes(resolved)) dirs.push(resolved);
+  };
+  add(configuredEnv("COPILOT_HOME"));
+  add(path5.join(home(), ".copilot"));
+  add(configuredEnv("TELEPATHY_HOME") ? path5.join(configuredEnv("TELEPATHY_HOME"), ".copilot") : void 0);
+  for (const root of isolatedStateRoots() ?? []) add(path5.join(root, ".copilot"));
+  return dirs;
+}
+function dedupeInstalls(installs) {
+  const byDir = /* @__PURE__ */ new Map();
+  for (const install of installs) {
+    let key = install.dir;
+    try {
+      key = resolveReal(install.dir);
+    } catch {
+    }
+    const prev = byDir.get(key);
+    if (!prev || install.marketplace && !prev.marketplace && !isNewer(prev.version, install.version) || isNewer(install.version, prev.version)) {
+      byDir.set(key, install);
+    }
+  }
+  return [...byDir.values()];
+}
+function copilot() {
+  const configs = copilotConfigDirs();
+  const fromConfigs = configs.flatMap((dir) => [
+    ...copilotTree(path5.join(dir, "installed-plugins")),
+    ...installsFromConfigFile(path5.join(dir, "config.json")),
+    ...installsFromConfigFile(path5.join(dir, "settings.json")),
+    ...marketplaceDirs(path5.join(dir, "settings.json"), dir).flatMap((folder2) => pluginsInFolder(folder2))
+  ]);
+  const cwd = launchCwd();
+  const projectSettings = [path5.join(cwd, ".github", "copilot", "settings.json"), path5.join(cwd, ".github", "copilot", "settings.local.json")];
+  const fromProject = projectSettings.flatMap((file) => [
+    ...installsFromConfigFile(file),
+    ...marketplaceDirs(file, cwd).flatMap((folder2) => pluginsInFolder(folder2))
+  ]);
+  const fromArgs = pluginDirsFromArgv().flatMap((dir) => pluginsInFolder(dir));
+  return dedupeInstalls([...fromConfigs, ...fromProject, ...fromArgs]);
+}
+function devin() {
+  const cache2 = path5.join(dataHome(), "devin", "cli", "plugins", "cache");
+  const found = list(cache2).filter((name) => /telepathy/i.test(name)).flatMap(
+    (name) => list(path5.join(cache2, name)).flatMap((version2) => {
+      const dir = path5.join(cache2, name, version2);
+      const manifest = readVersion(path5.join(dir, ".devin-plugin", "plugin.json"));
+      return manifest ? [{ agent: "devin", version: manifest, dir }] : [];
+    })
+  );
+  const newest = newestOf(found);
+  return newest ? [newest] : [];
+}
+function antigravity() {
+  const dirs = [
+    path5.join(home(), ".gemini", "config", "plugins", "telepathy"),
+    path5.join(home(), ".gemini", "antigravity-cli", "plugins", "telepathy")
+  ];
+  const found = dirs.flatMap((dir) => {
+    const version2 = builtVersion(dir);
+    return version2 ? [{ agent: "antigravity", version: version2, dir }] : [];
+  });
+  const newest = newestOf(found);
+  return newest ? [newest] : [];
+}
+var kimiHome = () => process.env.KIMI_CODE_HOME || path5.join(home(), ".kimi-code");
+function readKimiInstalled() {
+  const file = readJson(path5.join(kimiHome(), "plugins", "installed.json"));
+  if (!file || !Array.isArray(file.plugins)) return void 0;
+  return { version: file.version ?? 1, plugins: file.plugins };
+}
+function kimi() {
+  const entry = readKimiInstalled()?.plugins.find((plugin) => plugin?.id === "telepathy");
+  if (!entry || typeof entry.root !== "string") return [];
+  const version2 = readVersion(path5.join(entry.root, ".kimi-plugin", "plugin.json"));
+  return version2 ? [{ agent: "kimi", version: version2, dir: entry.root }] : [];
+}
+function opencodeNpmCache() {
+  const npm = path5.join(cacheHome(), "opencode", "npm");
+  return list(npm).filter((name) => /telepathy/i.test(name)).flatMap((name) => list(path5.join(npm, name)).map((install) => path5.join(npm, name, install, "node_modules", "telepathy"))).filter((dir) => fs5.existsSync(path5.join(dir, "package.json")));
+}
+var isOpencodeNpmInstall = (install) => install.agent === "opencode" && install.dir.startsWith(path5.join(cacheHome(), "opencode", "npm") + path5.sep);
+function packageCache(agent) {
+  const packages = path5.join(cacheHome(), agent, "packages");
+  const candidates = agent === "opencode" ? [...opencodeNpmCache(), ...list(packages).filter((name) => name.startsWith("telepathy@")).flatMap((name) => {
+    const found2 = [];
+    const walk = (dir, depth) => {
+      if (fs5.existsSync(path5.join(dir, "node_modules", "telepathy", "package.json"))) found2.push(path5.join(dir, "node_modules", "telepathy"));
+      else if (depth < 4) for (const sub of list(dir)) walk(path5.join(dir, sub), depth + 1);
+    };
+    walk(path5.join(packages, name), 0);
+    return found2;
+  })] : list(path5.join(packages, "git")).filter((name) => /telepathy/i.test(name) && !name.endsWith(".json")).map((name) => path5.join(packages, "git", name));
+  const found = candidates.flatMap((dir) => {
+    const version2 = readVersion(path5.join(dir, "package.json"));
+    return version2 ? [{ agent, version: version2, dir }] : [];
+  });
+  const newest = newestOf(found);
+  return newest ? [newest] : [];
+}
+function grok() {
+  const root = path5.join(process.env.GROK_HOME || path5.join(home(), ".grok"), "installed-plugins");
+  const registry2 = readJson(path5.join(root, "registry.json"));
+  return Object.values(registry2?.repos ?? {}).flatMap((repo) => {
+    if (!repo.plugins?.telepathy || !repo.path || path5.dirname(repo.path) !== root) return [];
+    for (const dir of [repo.path, path5.join(repo.path, "plugin")]) {
+      const manifest = readJson(path5.join(dir, ".grok-plugin/plugin.json"));
+      if (manifest?.name === "telepathy" && manifest.version) return [{ agent: "grok", dir, version: manifest.version }];
+    }
+    return [];
+  });
+}
+function cursor() {
+  const cache2 = path5.join(home(), ".cursor", "plugins", "cache");
+  return list(cache2).flatMap((marketplace) => {
+    const parent = path5.join(cache2, marketplace, "telepathy");
+    const newest = newestOf(list(parent).flatMap((hash) => {
+      const dir = path5.join(parent, hash);
+      const manifest = readJson(path5.join(dir, ".cursor-plugin/plugin.json"));
+      return manifest?.name === "telepathy" && manifest.version ? [{ agent: "cursor", dir, marketplace, version: manifest.version }] : [];
+    }));
+    return newest ? [newest] : [];
+  });
+}
+function findInstalls() {
+  return [
+    ...claude(),
+    ...codex(),
+    ...extension("qwen"),
+    ...copilot(),
+    ...grok(),
+    ...cursor(),
+    ...devin(),
+    ...antigravity(),
+    ...packageCache("opencode"),
+    ...packageCache("kilo"),
+    ...kimi(),
+    ...buddy("codebuddy"),
+    ...buddy("workbuddy")
+  ];
+}
+function installsInScope(installs = findInstalls()) {
+  const roots = isolatedStateRoots();
+  if (!roots) return installs;
+  return installs.filter((install) => inRoots(install.dir, roots));
+}
+
+// src/core/version.ts
+var VERSION = true ? "0.17.2" : "0.0.0-dev";
+
+// src/core/proc.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+var cache;
+var listing;
+function withProcessSnapshot(read) {
+  if (listing) return read();
+  listing = processTable(0);
+  try {
+    return read();
+  } finally {
+    listing = void 0;
+  }
+}
+function psCommand() {
+  return process.env.TELEPATHY_PS_BIN || "ps";
+}
+function processTable(maxAgeMs = 500) {
+  if (listing) return listing;
+  if (cache && Date.now() - cache.at < maxAgeMs) return cache.table;
+  return scanProcesses();
+}
+function scanProcesses() {
+  const table = /* @__PURE__ */ new Map();
+  let out = "";
+  try {
+    out = execFileSync2(psCommand(), ["-Ao", "pid=,ppid=,lstart=,comm="], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+      maxBuffer: 16 * 1024 * 1024
+    });
+  } catch {
+  }
+  const re = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
+  for (const line of out.split("\n")) {
+    const m = re.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    table.set(pid, { pid, ppid: Number(m[2]), start: m[3].replace(/\s+/g, " "), comm: m[4].trim() });
+  }
+  cache = { at: Date.now(), table };
+  return table;
+}
+function isAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+var ownStart;
+function procStart(pid) {
+  if (pid === process.pid) return ownStart ??= processTable().get(pid)?.start;
+  return processTable().get(pid)?.start;
+}
+function isSameProcess(pid, recordedStart) {
+  if (!isAlive(pid)) return false;
+  if (!recordedStart) return true;
+  const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
+  return current === void 0 || current === recordedStart;
+}
+
+// src/core/peers.ts
+var PEER_DIR_RE = new RegExp(`^(${AGENT_ALTERNATION})-([A-Za-z0-9][A-Za-z0-9_-]*)$`);
+var AGENT_PREFIX_RE = new RegExp(`^(${AGENT_ALTERNATION}):`);
+var REF_RE = new RegExp(`^(${AGENT_ALTERNATION})-(\\d+|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|ses_[A-Za-z0-9]+)$`);
+var HOLD_MS = 60 * 6e4;
+var SESSION_KEEP_MS = 24 * 60 * 6e4;
+var SERVICE_SESSION_ACTIVE_MS = 12 * 60 * 6e4;
+function slugify(value) {
+  return value.normalize("NFKD").replace(new RegExp("(\\p{Script=Latin})\\p{M}+", "gu"), "$1").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 40).replace(/[-.]+$/g, "");
+}
+
+// src/cli/launch.ts
+function pluginInstalled(agent) {
+  const installs = agent === "copilot" ? findInstalls() : installsInScope();
+  if (agent === "grok" || agent === "cursor") return installs.some((install) => install.agent === "claude");
+  return installs.some((install) => install.agent === agent);
+}
+function launchEnv(agent, name) {
+  const env = { ...process.env, TELEPATHY_HOME: stateDir() };
+  if (name && pluginInstalled(agent)) {
+    const slug = slugify(name);
+    if (slug) env.TELEPATHY_NAME = slug;
+  }
+  if (agent === "claude") pointClaudeAtScopedPlugin(env);
+  return env;
+}
+function pointClaudeAtScopedPlugin(env) {
+  if (!isolatedStateRoots()) return;
+  const install = installsInScope().find((item) => item.agent === "claude");
+  if (!install) return;
+  const dirs = (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path6.delimiter).filter(Boolean);
+  if (!dirs.includes(install.dir)) env.CLAUDE_CODE_PLUGIN_DIRS = [install.dir, ...dirs].join(path6.delimiter);
+}
+
+// src/core/plugin-files.ts
+import fs6 from "node:fs";
+import os5 from "node:os";
+import path7 from "node:path";
+var errorText = (err) => err instanceof Error ? err.message : String(err);
+function installedCopy(previous, installs = installsInScope()) {
+  const app = (i) => i.agent === "workbuddy" ? path7.resolve(i.dir).split(path7.join("plugins", "cache"))[0] : "";
+  const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace && app(i) === app(previous));
+  return candidates.find((i) => path7.resolve(i.dir) === path7.resolve(previous.dir)) ?? (candidates.length === 1 ? candidates[0] : void 0);
+}
+var runtimeFiles = [
+  "dist/server.mjs",
+  "dist/hook.mjs",
+  "dist/agent.mjs",
+  "dist/web.mjs",
+  "dist/opencode.mjs",
+  "plugin/dist/server.mjs",
+  "plugin/dist/agent.mjs",
+  "plugin/dist/opencode.mjs",
+  "plugin/dist/web.mjs"
+];
+function verifyReplacement(install, target) {
+  const files = runtimeFiles.filter((file) => fs6.existsSync(path7.join(install.dir, file)));
+  return (next) => {
+    if (!next || !fs6.existsSync(next.dir)) throw new Error("plugin missing after update");
+    if (!isNewer(next.version, install.version) || target && isNewer(target, next.version)) {
+      throw new Error("found " + next.version + " after update, expected " + (target ?? "a newer version"));
+    }
+    for (const file of files) {
+      const stat = fs6.statSync(path7.join(next.dir, file), { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size) throw new Error("incomplete plugin, missing " + file);
+    }
+    if (install.agent === "codex" && files.length) {
+      const manifest = readJson(path7.join(next.dir, ".codex-plugin/plugin.json"));
+      if (manifest?.version !== next.version) throw new Error("Codex manifest does not match the installed version");
+    }
+  };
+}
+var version = /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/;
+var copy = (src, dest) => fs6.cpSync(src, dest, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+var folder = (dir) => fs6.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+function swapFolder(src, dest, verify) {
+  const parent = ensureDir(path7.dirname(dest));
+  const temp = fs6.mkdtempSync(path7.join(parent, ".tp-swap-"));
+  const next = path7.join(temp, "next");
+  const prior = path7.join(temp, "prior");
+  try {
+    copy(src, next);
+    if (fs6.existsSync(dest)) fs6.renameSync(dest, prior);
+    try {
+      fs6.renameSync(next, dest);
+      verify?.();
+    } catch (err) {
+      if (!fs6.existsSync(next) && fs6.existsSync(dest)) fs6.renameSync(dest, next);
+      if (fs6.existsSync(prior)) fs6.renameSync(prior, dest);
+      throw err;
+    }
+    fs6.rmSync(prior, { recursive: true, force: true });
+  } finally {
+    if (!fs6.existsSync(prior)) fs6.rmSync(temp, { recursive: true, force: true });
+  }
+}
+function managed(install) {
+  const { dir, agent } = install;
+  if (!folder(dir) || outsideIsolatedHome(dir)) return;
+  if (agent === "qwen" || agent === "antigravity") return "fixed";
+  if (agent === "copilot" && path7.basename(dir) === "telepathy" && path7.basename(path7.dirname(path7.dirname(dir))) === "installed-plugins") return "fixed";
+  if (agent === "grok") {
+    const repo = path7.basename(dir) === "plugin" ? path7.dirname(dir) : dir;
+    if (path7.basename(path7.dirname(repo)) === "installed-plugins") return "fixed";
+  }
+  if (agent === "cursor" && path7.basename(path7.dirname(dir)) === "telepathy") return "versions";
+  if (!version.test(path7.basename(dir))) return;
+  const parent = path7.dirname(dir);
+  if (agent === "devin" && /telepathy/i.test(path7.basename(parent))) return "versions";
+  if (agent === "codex" && path7.basename(parent) === "telepathy") return "versions";
+  if ((agent === "codebuddy" || agent === "workbuddy") && path7.basename(parent) === "telepathy" && path7.basename(path7.dirname(path7.dirname(parent))) === "cache") return "versions";
+  if (agent === "claude") {
+    const cache2 = path7.join(process.env.CLAUDE_CONFIG_DIR || path7.join(os5.homedir(), ".claude"), "plugins", "cache");
+    if (path7.basename(parent) === "telepathy" && path7.dirname(path7.dirname(parent)) === cache2) return "versions";
+  }
+}
+async function protectPlugin(install, target, change) {
+  const mode = managed(install);
+  const verify = verifyReplacement(install, target);
+  const parent = path7.dirname(install.dir);
+  const saved = /* @__PURE__ */ new Map();
+  const isRelease = (name) => install.agent === "cursor" ? /^[a-f0-9]{40}$/i.test(name) : version.test(name);
+  const root = fs6.mkdtempSync(path7.join(ensureDir(stateDir()), "update-"));
+  const registry2 = path7.join(process.env.CLAUDE_CONFIG_DIR || path7.join(os5.homedir(), ".claude"), "plugins/installed_plugins.json");
+  const key = "telepathy@" + install.marketplace;
+  const entry = mode && install.agent === "claude" ? readJson(registry2)?.plugins?.[key] : void 0;
+  let preserve = false;
+  try {
+    const versions = mode === "versions" ? fs6.readdirSync(parent).filter(isRelease) : [];
+    const dirs = mode === "fixed" ? [install.dir] : versions.map((name) => path7.join(parent, name));
+    for (const dir of dirs) {
+      if (!folder(dir)) continue;
+      const to = path7.join(root, String(saved.size));
+      copy(dir, to);
+      saved.set(dir, to);
+    }
+    let result;
+    try {
+      result = await change();
+      if (result.ok) verify(installedCopy(install));
+    } catch (e) {
+      result = { ok: false, output: errorText(e) };
+    }
+    try {
+      if (!result.ok && mode === "versions" && folder(parent)) {
+        for (const v of fs6.readdirSync(parent)) {
+          if (!isRelease(v) || versions.includes(v)) continue;
+          const dir = path7.join(parent, v);
+          if (folder(dir)) fs6.rmSync(dir, { recursive: true, force: true });
+        }
+      }
+      for (const [dir, backup] of saved) {
+        if (!fs6.existsSync(dir) || !result.ok && !result.held && dir === install.dir) {
+          swapFolder(backup, dir);
+        } else if (mode === "versions" && folder(dir)) {
+          for (const file of runtimeFiles) {
+            const source = path7.join(backup, file);
+            const dest = path7.join(dir, file);
+            if (fs6.existsSync(source) && !fs6.existsSync(dest)) {
+              ensureDir(path7.dirname(dest));
+              fs6.copyFileSync(source, dest, fs6.constants.COPYFILE_EXCL);
+            }
+          }
+        }
+      }
+      if (!result.ok && entry && !outsideIsolatedHome(registry2)) {
+        const current = readJson(registry2);
+        if (current?.plugins && JSON.stringify(current.plugins[key]) !== JSON.stringify(entry)) {
+          current.plugins[key] = entry;
+          writeJsonAtomic(registry2, current);
+        }
+      }
+    } catch (e) {
+      preserve = true;
+      throw new Error("could not restore plugin files (" + errorText(e) + "), backup kept in " + root);
+    }
+    return result;
+  } finally {
+    if (!preserve) fs6.rmSync(root, { force: true, recursive: true });
+  }
+}
+
+// src/cli-self-update.ts
+var PACKAGE = "telepathy-cli";
+var registry = () => (process.env.TELEPATHY_NPM_REGISTRY || "https://registry.npmjs.org").replace(/\/$/, "");
+var manifestOf = (dir) => JSON.parse(fs7.readFileSync(path8.join(dir, "package.json"), "utf8"));
+function globalPackageDir(name) {
+  if (inTestSandbox()) {
+    const npm = resolveOnPath("npm");
+    if (!npm || !isolatedStateRoots() || outsideIsolatedHome(npm) || sandboxSpawnBlock("npm")) return void 0;
+  }
+  let root;
+  try {
+    root = execFileSync3("npm", ["root", "-g"], { encoding: "utf8", timeout: 15e3, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return void 0;
+  }
+  const dir = path8.join(root, name);
+  try {
+    return manifestOf(dir).name === name && !outsideIsolatedHome(dir) && fs7.lstatSync(dir).isDirectory() ? dir : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var globalCliDir = () => globalPackageDir(PACKAGE);
+function installedVersion(dir) {
+  try {
+    const { version: version2 } = manifestOf(dir);
+    return typeof version2 === "string" ? version2 : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function latestVersion(name) {
+  const res = await fetch(`${registry()}/${name.replace("/", "%2f")}/latest`, { signal: AbortSignal.timeout(8e3), headers: { accept: "application/json" } });
+  if (!res.ok) throw new Error(`npm registry returned ${res.status}`);
+  const version2 = (await res.json()).version;
+  if (typeof version2 !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version2)) throw new Error(`npm registry has no version for ${name}`);
+  return version2.trim();
+}
+async function updateGlobalPackage(dir, name, label, check, tryOut = async () => {
+}, dryRun = false) {
+  const current = installedVersion(dir);
+  let latest;
+  try {
+    latest = await latestVersion(name);
+  } catch (err) {
+    return { ok: false, line: `${label}: could not check npm (${err.message})` };
+  }
+  if (current && !isNewer(latest, current)) return { ok: true, line: `${label}: ${current}, current` };
+  if (dryRun) return { ok: true, changed: true, line: `${label}: \`npm install -g ${name}@${latest}\` (installed ${current ?? "unknown"})` };
+  let stage;
+  try {
+    stage = fs7.mkdtempSync(path8.join(path8.dirname(dir), `.${path8.basename(name)}-`));
+    const result = await runHarnessCommand({
+      cmd: "npm",
+      args: ["install", "-g", `${name}@${latest}`, "--prefix", stage, "--ignore-scripts", "--no-fund", "--no-audit", "--registry", registry()]
+    });
+    if (!result.ok) throw new Error(result.output.trim().split("\n").at(-1) || "npm install failed");
+    const next = path8.join(stage, process.platform === "win32" ? "" : "lib", "node_modules", name);
+    check(next, latest);
+    await tryOut(next);
+    swapFolder(next, dir, () => check(dir, latest));
+    return { ok: true, changed: true, line: `${label}: ${current ?? "unknown"} \u2192 ${latest}` };
+  } catch (err) {
+    return { ok: false, line: `${label}: update failed (${errorText(err)})` };
+  } finally {
+    if (stage) fs7.rmSync(stage, { recursive: true, force: true });
+  }
+}
+async function updateGlobalCli(options = {}) {
+  const dir = globalCliDir();
+  if (!dir) return void 0;
+  return updateGlobalPackage(dir, PACKAGE, "telepathy CLI", (d, latest) => {
+    const pkg = manifestOf(d);
+    if (pkg.name !== PACKAGE || pkg.version !== latest || pkg.bin?.telepathy !== "dist/telepathy.mjs" || Object.keys(pkg.dependencies ?? {}).length) throw new Error("unexpected CLI package layout");
+    const entry = path8.join(d, "dist/telepathy.mjs");
+    if (!fs7.lstatSync(entry).isFile()) throw new Error("missing CLI bundle");
+    const reported = execFileSync3(process.execPath, [entry, "--version"], {
+      env: { ...process.env, TELEPATHY_AUTO_UPDATE: "0" },
+      encoding: "utf8",
+      timeout: 15e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    if (reported.trim() !== latest) throw new Error("CLI version verification failed");
+  }, void 0, options.dryRun);
+}
+function answersInitialize(entry, harness) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [entry, ...harness.acp?.args ?? []], {
+      env: { ...withoutSessionMarkers(launchEnv(harness.agent)), TELEPATHY_DISABLED: "1", TELEPATHY_AUTO_UPDATE: "0" },
+      stdio: ["pipe", "pipe", "ignore"]
+    });
+    const done = (err) => {
+      clearTimeout(timer);
+      child.kill();
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => done(new Error("the new version did not answer")), 2e4);
+    let out = "";
+    child.stdout.on("data", (data) => {
+      out += data;
+      for (const line of out.split("\n").slice(0, -1)) {
+        try {
+          const message = JSON.parse(line);
+          if (message.id === 1) return done(message.result ? void 0 : new Error("the new version refused to start"));
+        } catch {
+        }
+      }
+      out = out.slice(out.lastIndexOf("\n") + 1);
+    });
+    child.stdin.on("error", () => {
+    });
+    child.on("error", done);
+    child.on("exit", () => done(new Error("the new version did not start")));
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } }) + "\n");
+  });
+}
+async function updateAdapter(harness, options = {}) {
+  const { acp } = harness;
+  const name = acp?.adapter ? acp.installHint?.split(" ").at(-1) : void 0;
+  if (!acp || !name) return void 0;
+  const running = binPath(acp.bin);
+  const dir = running && globalPackageDir(name);
+  if (!dir || !running.startsWith(fs7.realpathSync(dir) + path8.sep)) return void 0;
+  const entryOf = (d) => manifestOf(d).bin?.[acp.bin];
+  const entry = entryOf(dir);
+  if (typeof entry !== "string") return void 0;
+  return updateGlobalPackage(dir, name, `${agentLabel(harness.agent)} adapter`, (d, latest) => {
+    const pkg = manifestOf(d);
+    if (pkg.name !== name || pkg.version !== latest || entryOf(d) !== entry) throw new Error(`the package changed its layout; run \`${acp.installHint}@latest\``);
+    if (!fs7.statSync(path8.join(d, entry)).isFile()) throw new Error("its program is missing");
+  }, (d) => answersInitialize(path8.join(d, entry), harness), options.dryRun);
 }
 
 // src/core/codex-hooks.ts
-import { spawn as spawn3 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import os6 from "node:os";
 
 // src/acp/failure.ts
@@ -1164,13 +1328,8 @@ var LineRpc = class {
 };
 
 // src/core/codex-daemon.ts
-import { spawn } from "node:child_process";
+import { spawn as spawn2 } from "node:child_process";
 import crypto from "node:crypto";
-
-// src/core/version.ts
-var VERSION = true ? "0.17.1" : "0.0.0-dev";
-
-// src/core/codex-daemon.ts
 function clientFrame(text) {
   const payload = Buffer.from(text, "utf8");
   const mask = crypto.randomBytes(4);
@@ -1194,7 +1353,7 @@ function clientFrame(text) {
 }
 function withCodexDaemon(bin, env, timeoutMs2, fn) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["app-server", "proxy"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn2(bin, ["app-server", "proxy"], { env, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {
     });
     let stderr = "";
@@ -1290,13 +1449,13 @@ Sec-WebSocket-Version: 13\r
 }
 
 // src/core/gatekeeper.ts
-import { execFileSync as execFileSync3, spawn as spawn2 } from "node:child_process";
+import { execFileSync as execFileSync4, spawn as spawn3 } from "node:child_process";
 import fs8 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 var USER_APPROVED = 64;
 var probeMs = () => envDurationMs("TELEPATHY_GATEKEEPER_PROBE_MS", 15e3);
 function executablePath(cmd, env = process.env) {
-  const candidates = cmd.includes("/") ? [cmd] : (env.PATH ?? "").split(path8.delimiter).filter(Boolean).map((dir) => path8.join(dir, cmd));
+  const candidates = cmd.includes("/") ? [cmd] : (env.PATH ?? "").split(path9.delimiter).filter(Boolean).map((dir) => path9.join(dir, cmd));
   for (const file of candidates) {
     try {
       fs8.accessSync(file, fs8.constants.X_OK);
@@ -1312,7 +1471,7 @@ function unapprovedDownload(cmd, env = process.env) {
   if (!file) return void 0;
   let value;
   try {
-    value = execFileSync3("/usr/bin/xattr", ["-p", "com.apple.quarantine", file], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5e3 });
+    value = execFileSync4("/usr/bin/xattr", ["-p", "com.apple.quarantine", file], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5e3 });
   } catch {
     return void 0;
   }
@@ -1324,7 +1483,7 @@ function doesNotAnswer(file) {
   let probe = probes.get(file);
   if (!probe) {
     probe = new Promise((resolve) => {
-      const child = spawn2(file, ["--version"], { stdio: "ignore" });
+      const child = spawn3(file, ["--version"], { stdio: "ignore" });
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
         resolve(true);
@@ -1387,7 +1546,7 @@ async function withAppServer(fn, limit) {
   if (blocked) throw new Error(blocked);
   const held = await gatekeeperHold("codex");
   if (held) throw new Error(heldNote("codex", held));
-  const child = spawn3("codex", ["app-server"], { cwd: os6.homedir(), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn4("codex", ["app-server"], { cwd: os6.homedir(), stdio: ["pipe", "pipe", "ignore"] });
   child.stdin.on("error", () => {
   });
   const rpc = new LineRpc(
@@ -1452,7 +1611,7 @@ async function trustTelepathyCodexHooks(statuses) {
         return { trusted, left: [...left, ...missed], error: `Codex still shows ${missed.map((h) => h.eventName || h.key).join(", ")} as not trusted` };
       }
       return { trusted, left };
-    }, (path13) => via = path13);
+    }, (path14) => via = path14);
     return { ...result, via };
   } catch (err) {
     return { trusted: [], left: [], error: err.message };
@@ -1460,9 +1619,9 @@ async function trustTelepathyCodexHooks(statuses) {
 }
 
 // src/core/kimi-plugin.ts
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync5 } from "node:child_process";
 import fs9 from "node:fs";
-import path9 from "node:path";
+import path10 from "node:path";
 var ID = "telepathy";
 var DEFAULT_SOURCE = "https://github.com/Winterrks/telepathy";
 var githubWeb = () => (process.env.TELEPATHY_GITHUB_WEB || "https://github.com").replace(/\/$/, "");
@@ -1503,16 +1662,16 @@ async function resolveSha(owner, repo, ref) {
 }
 function readManifestVersion(root) {
   try {
-    const version2 = JSON.parse(fs9.readFileSync(path9.join(root, ".kimi-plugin", "plugin.json"), "utf8")).version;
+    const version2 = JSON.parse(fs9.readFileSync(path10.join(root, ".kimi-plugin", "plugin.json"), "utf8")).version;
     return typeof version2 === "string" ? version2 : void 0;
   } catch {
     return void 0;
   }
 }
 function writeInstalled(plugins) {
-  const dir = path9.join(kimiHome(), "plugins");
+  const dir = path10.join(kimiHome(), "plugins");
   fs9.mkdirSync(dir, { recursive: true });
-  const final = path9.join(dir, "installed.json");
+  const final = path10.join(dir, "installed.json");
   fs9.writeFileSync(`${final}.tmp`, JSON.stringify({ version: 1, plugins }, null, 2), "utf8");
   fs9.renameSync(`${final}.tmp`, final);
 }
@@ -1532,16 +1691,16 @@ async function installKimiPlugin(options = {}) {
   try {
     const ref = await resolveRef(owner, repo, parsed.ref);
     const sha = await resolveSha(owner, repo, ref);
-    const managed2 = path9.join(home2, "plugins", "managed", ID);
+    const managed2 = path10.join(home2, "plugins", "managed", ID);
     const current = existing ? readManifestVersion(existing.root) : void 0;
     if (existing && existing.github?.installedSha === sha && current) {
       if (options.target && isNewer(options.target, current)) throw new Error("Kimi release is still at " + current);
       return { ok: true, output: `already at ${ref.value} (${sha.slice(0, 12)})`, version: current, changed: false };
     }
     if (options.dryRun) return { ok: true, output: `would download ${owner}/${repo}@${ref.value} (${sha.slice(0, 12)}) into ${managed2}` };
-    const parent = path9.dirname(managed2);
+    const parent = path10.dirname(managed2);
     fs9.mkdirSync(parent, { recursive: true });
-    const staging = fs9.mkdtempSync(path9.join(parent, `${ID}-`));
+    const staging = fs9.mkdtempSync(path10.join(parent, `${ID}-`));
     const previous = `${staging}-previous`;
     const archive = `${staging}.tar.gz`;
     let moved = false;
@@ -1550,12 +1709,12 @@ async function installKimiPlugin(options = {}) {
       const res = await fetch(`${codeload()}/${owner}/${repo}/tar.gz/${sha}`, { signal: AbortSignal.timeout(12e4) });
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
       fs9.writeFileSync(archive, Buffer.from(await res.arrayBuffer()));
-      execFileSync4("tar", ["-xzf", archive, "-C", staging, "--strip-components=1"], { stdio: "ignore" });
+      execFileSync5("tar", ["-xzf", archive, "-C", staging, "--strip-components=1"], { stdio: "ignore" });
       const version2 = readManifestVersion(staging);
       if (!version2) throw new Error("the download has no .kimi-plugin/plugin.json");
       if (options.target && isNewer(options.target, version2)) throw new Error("Kimi release is still at " + version2);
       if (current && isNewer(current, version2)) throw new Error("refusing to downgrade the Kimi plugin");
-      if (existing && fs9.existsSync(path9.join(existing.root, "plugin/dist/server.mjs")) && !fs9.existsSync(path9.join(staging, "plugin/dist/server.mjs"))) throw new Error("incomplete Kimi plugin");
+      if (existing && fs9.existsSync(path10.join(existing.root, "plugin/dist/server.mjs")) && !fs9.existsSync(path10.join(staging, "plugin/dist/server.mjs"))) throw new Error("incomplete Kimi plugin");
       try {
         fs9.renameSync(managed2, previous);
         moved = true;
@@ -1596,75 +1755,10 @@ async function installKimiPlugin(options = {}) {
 
 // src/core/update-guard.ts
 import fs10 from "node:fs";
-import path10 from "node:path";
+import path11 from "node:path";
 import { randomUUID } from "node:crypto";
-
-// src/core/proc.ts
-import { execFileSync as execFileSync5 } from "node:child_process";
-var cache;
-var listing;
-function withProcessSnapshot(read) {
-  if (listing) return read();
-  listing = processTable(0);
-  try {
-    return read();
-  } finally {
-    listing = void 0;
-  }
-}
-function psCommand() {
-  return process.env.TELEPATHY_PS_BIN || "ps";
-}
-function processTable(maxAgeMs = 500) {
-  if (listing) return listing;
-  if (cache && Date.now() - cache.at < maxAgeMs) return cache.table;
-  return scanProcesses();
-}
-function scanProcesses() {
-  const table = /* @__PURE__ */ new Map();
-  let out = "";
-  try {
-    out = execFileSync5(psCommand(), ["-Ao", "pid=,ppid=,lstart=,comm="], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-      maxBuffer: 16 * 1024 * 1024
-    });
-  } catch {
-  }
-  const re = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
-  for (const line of out.split("\n")) {
-    const m = re.exec(line);
-    if (!m) continue;
-    const pid = Number(m[1]);
-    table.set(pid, { pid, ppid: Number(m[2]), start: m[3].replace(/\s+/g, " "), comm: m[4].trim() });
-  }
-  cache = { at: Date.now(), table };
-  return table;
-}
-function isAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === "EPERM";
-  }
-}
-var ownStart;
-function procStart(pid) {
-  if (pid === process.pid) return ownStart ??= processTable().get(pid)?.start;
-  return processTable().get(pid)?.start;
-}
-function isSameProcess(pid, recordedStart) {
-  if (!isAlive(pid)) return false;
-  if (!recordedStart) return true;
-  const current = (listing?.get(pid) ?? scanProcesses().get(pid))?.start;
-  return current === void 0 || current === recordedStart;
-}
-
-// src/core/update-guard.ts
 function lockUpdates() {
-  const file = path10.join(ensureDir(stateDir()), "auto-update.lock");
+  const file = path11.join(ensureDir(stateDir()), "auto-update.lock");
   const lock = { pid: process.pid, start: procStart(process.pid), at: (/* @__PURE__ */ new Date()).toISOString(), token: randomUUID() };
   const temp = file + "." + lock.token;
   fs10.writeFileSync(temp, JSON.stringify(lock), { flag: "wx", mode: 384 });
@@ -1693,20 +1787,20 @@ var entries = (dir) => fs10.readdirSync(dir).filter((name) => !name.startsWith("
 var fields = ["pid", "procStart", "peerId", "address", "sessionId", "harnessSessionId", "slug"];
 function sessionCheck() {
   const root = stateDir();
-  const deviceFile = path10.join(root, "bridge", "device.json");
+  const deviceFile = path11.join(root, "bridge", "device.json");
   const deviceId = readJson(deviceFile)?.id;
-  const webFile = path10.join(root, "web", "server.json");
+  const webFile = path11.join(root, "web", "server.json");
   const web = () => readJson(webFile);
   const dashboard = web();
   const active = dashboard && isSameProcess(dashboard.pid, dashboard.procStart);
   const hosts = /* @__PURE__ */ new Map();
   withProcessSnapshot(() => {
     for (const kind of ["agents", "acp-runs", "headless"]) {
-      const dir = path10.join(root, kind);
+      const dir = path11.join(root, kind);
       if (!fs10.existsSync(dir)) continue;
       for (const name of entries(dir)) {
         if (kind === "headless" && !name.endsWith(".json")) continue;
-        const file = kind === "headless" ? path10.join(dir, name) : path10.join(dir, name, "state.json");
+        const file = kind === "headless" ? path11.join(dir, name) : path11.join(dir, name, "state.json");
         const host = readJson(file);
         if (host && (!host.status || host.status === "ready") && isSameProcess(host.pid, host.procStart)) hosts.set(file, host);
       }
@@ -1714,7 +1808,7 @@ function sessionCheck() {
   });
   return () => {
     const problems = [];
-    if (active && !fs10.existsSync(path10.join(root, "web", "paused.json"))) {
+    if (active && !fs10.existsSync(path11.join(root, "web", "paused.json"))) {
       const current = web();
       if (!current || current.port !== dashboard.port || current.key !== dashboard.key || !isSameProcess(current.pid, current.procStart)) {
         problems.push("dashboard link changed or server exited");
@@ -1725,7 +1819,7 @@ function sessionCheck() {
       for (const [file, before] of hosts) {
         const after = readJson(file);
         if (!after || !isSameProcess(before.pid, before.procStart) || fields.some((name) => before[name] !== void 0 && before[name] !== after[name]) || before.status === "ready" && after.status !== "ready") {
-          problems.push(path10.relative(root, file) + " stopped or changed identity during the update");
+          problems.push(path11.relative(root, file) + " stopped or changed identity during the update");
         }
       }
     });
@@ -1734,9 +1828,9 @@ function sessionCheck() {
 }
 
 // src/version-check.ts
-import path11 from "node:path";
+import path12 from "node:path";
 var DEFAULT_URL = "https://raw.githubusercontent.com/Winterrks/telepathy/main/package.json";
-var cacheFile = () => path11.join(stateDir(), "github-version.json");
+var cacheFile = () => path12.join(stateDir(), "github-version.json");
 function cachedGithubVersion() {
   return readJson(cacheFile())?.version;
 }
@@ -1814,7 +1908,7 @@ async function runHarnessCommand({ cmd, args, env: extra, failed }, cwd = os7.ho
   if (held) return { ok: false, output: heldNote(cmd, held), held: true };
   return new Promise((resolve) => {
     let output = "";
-    const child = spawn4(cmd, args, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn5(cmd, args, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
     const timer = setTimeout(() => child.kill("SIGKILL"), STEP_TIMEOUT_MS);
     child.stdout.on("data", (d) => output += d);
     child.stderr.on("data", (d) => output += d);
@@ -1834,23 +1928,23 @@ async function runHarnessCommand({ cmd, args, env: extra, failed }, cwd = os7.ho
   });
 }
 async function refreshPackageCache(install, target) {
-  const cache2 = process.env.XDG_CACHE_HOME || path12.join(os7.homedir(), ".cache");
+  const cache2 = process.env.XDG_CACHE_HOME || path13.join(os7.homedir(), ".cache");
   const npm = isOpencodeNpmInstall(install);
-  const base = path12.join(cache2, install.agent);
-  const relative = path12.relative(base, install.dir).split(path12.sep);
+  const base = path13.join(cache2, install.agent);
+  const relative = path13.relative(base, install.dir).split(path13.sep);
   if (outsideIsolatedHome(base) || relative.includes("..") || !["npm", "packages"].includes(relative[0])) {
     throw new Error("plugin cache outside the active profile");
   }
   const verify = verifyReplacement(install, target);
-  const stage = fs11.mkdtempSync(path12.join(base, ".telepathy-update-"));
+  const stage = fs11.mkdtempSync(path13.join(base, ".telepathy-update-"));
   const env = { ...process.env, TELEPATHY_DISABLED: "1", TELEPATHY_AUTO_UPDATE: "0", XDG_CACHE_HOME: stage };
   try {
     if (npm) {
       Object.assign(env, {
         HOME: stage,
-        XDG_CONFIG_HOME: path12.join(stage, "config"),
-        XDG_DATA_HOME: path12.join(stage, "data"),
-        XDG_STATE_HOME: path12.join(stage, "state"),
+        XDG_CONFIG_HOME: path13.join(stage, "config"),
+        XDG_DATA_HOME: path13.join(stage, "data"),
+        XDG_STATE_HOME: path13.join(stage, "state"),
         OPENCODE_DISABLE_AUTOUPDATE: "true",
         NPM_CONFIG_IGNORE_SCRIPTS: "true"
       });
@@ -1858,21 +1952,21 @@ async function refreshPackageCache(install, target) {
     }
     const result = await runHarnessCommand(npm ? { cmd: "opencode", args: ["plugin", "add", OPENCODE_SPEC2] } : { cmd: install.agent, args: ["debug", "config"] }, npm ? stage : os7.homedir(), env);
     if (!result.ok && result.held) return result;
-    const staged = path12.join(stage, install.agent);
-    const parent = path12.join(staged, relative[0], relative[1]);
+    const staged = path13.join(stage, install.agent);
+    const parent = path13.join(staged, relative[0], relative[1]);
     const timestamp = npm && fs11.existsSync(parent) ? fs11.readdirSync(parent).filter((n) => /^\d+$/.test(n)).sort().at(-1) : void 0;
     if (npm && timestamp) relative[2] = timestamp;
-    const next = path12.join(staged, ...relative);
-    const pkg = readJson(path12.join(next, "package.json"));
+    const next = path13.join(staged, ...relative);
+    const pkg = readJson(path13.join(next, "package.json"));
     if (!result.ok || !pkg?.version || pkg.name !== "telepathy" || npm && !timestamp) {
       return { ok: false, output: "it didn't reinstall telepathy, so the old copy was kept." };
     }
     verify({ ...install, version: pkg.version, dir: next });
     if (npm) {
-      const currentDir = path12.dirname(path12.dirname(install.dir));
-      const newDir = path12.join(path12.dirname(currentDir), timestamp);
-      if (fs11.existsSync(newDir) || Number(timestamp) <= Number(path12.basename(currentDir))) throw new Error("invalid OpenCode install time");
-      fs11.renameSync(path12.join(parent, timestamp), newDir);
+      const currentDir = path13.dirname(path13.dirname(install.dir));
+      const newDir = path13.join(path13.dirname(currentDir), timestamp);
+      if (fs11.existsSync(newDir) || Number(timestamp) <= Number(path13.basename(currentDir))) throw new Error("invalid OpenCode install time");
+      fs11.renameSync(path13.join(parent, timestamp), newDir);
     } else {
       swapFolder(next, install.dir, () => {
         verify(installedCopy(install));
@@ -1975,6 +2069,12 @@ async function updateWhileLocked(options, latest, automatic = false) {
   } catch (e) {
     say("CLI update failed: " + errorText(e));
     failed = true;
+  }
+  for (const harness of harnesses()) {
+    const adapter = await updateAdapter(harness, { dryRun });
+    if (!adapter) continue;
+    if (!automatic || adapter.changed || !adapter.ok) say(adapter.line);
+    if (!adapter.ok) failed = true;
   }
   if (check) {
     const { problems, count } = check();
