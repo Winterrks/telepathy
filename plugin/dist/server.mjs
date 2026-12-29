@@ -311,7 +311,7 @@ function readVersion(file2) {
 }
 function builtVersion(dir) {
   try {
-    return /var VERSION = (?:true \? )?"(\d+\.\d+\.\d+[^"]*)"/.exec(fs3.readFileSync(path3.join(dir, "dist", "server.mjs"), "utf8"))?.[1];
+    return /^\s*(?:var )?VERSION = (?:true \? )?"(\d+\.\d+\.\d+[^"]*)"/m.exec(fs3.readFileSync(path3.join(dir, "dist", "server.mjs"), "utf8"))?.[1];
   } catch {
     return void 0;
   }

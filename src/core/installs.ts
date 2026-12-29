@@ -104,10 +104,10 @@ function readVersion(file: string): string | undefined {
   }
 }
 
-/** Antigravity's manifest has no version; the bundled server has it built in. */
+/** Antigravity's manifest has no version; the bundled server has it built in, with or without `var`. */
 function builtVersion(dir: string): string | undefined {
   try {
-    return /var VERSION = (?:true \? )?"(\d+\.\d+\.\d+[^"]*)"/.exec(fs.readFileSync(path.join(dir, 'dist', 'server.mjs'), 'utf8'))?.[1];
+    return /^\s*(?:var )?VERSION = (?:true \? )?"(\d+\.\d+\.\d+[^"]*)"/m.exec(fs.readFileSync(path.join(dir, 'dist', 'server.mjs'), 'utf8'))?.[1];
   } catch {
     return undefined;
   }

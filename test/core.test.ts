@@ -1016,6 +1016,10 @@ describe('installed copies', () => {
         opencode: '0.2.0',
         kilo: '0.1.0',
       });
+      // The bundler writes the version line, so read it from the server that ships too.
+      write('.gemini/config/plugins/telepathy/dist/server.mjs', fs.readFileSync(path.join(import.meta.dirname, '..', 'antigravity', 'dist', 'server.mjs'), 'utf8'));
+      const shipped = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string };
+      assert.equal(findInstalls().find((i) => i.agent === 'antigravity')?.version, shipped.version);
       assert.ok(isNewer('0.10.0', '0.9.9') && !isNewer('0.6.0', '0.6.0') && isNewer('1.0.0', '0.99.0'));
     } finally {
       for (const [k, v] of Object.entries(saved)) {
