@@ -7,6 +7,7 @@
 export interface Choice {
   value: string;
   name?: string;
+  description?: string;
 }
 
 interface ConfigOption {
@@ -25,10 +26,39 @@ export interface Offer {
 function flatten(options: unknown): Choice[] {
   if (!Array.isArray(options)) return [];
   return options.flatMap((item) => {
-    const entry = (item ?? {}) as { value?: unknown; name?: unknown; options?: unknown };
+    const entry = (item ?? {}) as { value?: unknown; name?: unknown; description?: unknown; options?: unknown };
     if (Array.isArray(entry.options)) return flatten(entry.options);
-    return typeof entry.value === 'string' ? [{ value: entry.value, name: typeof entry.name === 'string' ? entry.name : undefined }] : [];
+    return typeof entry.value === 'string'
+      ? [{
+          value: entry.value,
+          name: typeof entry.name === 'string' ? entry.name : undefined,
+          ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
+        }]
+      : [];
   });
+}
+
+const words = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+/**
+ * Which version a model id stands for, when the id has none: Claude Code's `opus` is named "Opus 5.6", and its
+ * `default` says which model that is only in its description. Undefined for an id with a version of its own.
+ */
+export function modelName(choice: Choice): string | undefined {
+  if (/\d/.test(choice.value)) return undefined;
+  const isDefault = /^default\b/i.test(choice.name ?? choice.value);
+  const name = (isDefault ? choice.description?.split(' · ')[0] : choice.name)?.replace(/\s+/g, ' ').trim();
+  return name && name.length <= 60 && /\d/.test(name) ? name : undefined;
+}
+
+/** "Opus 5.6" and `claude-opus-5-6` are the same model. */
+const nameKey = (text: string) => words(text).filter((word) => word !== 'claude').join(' ');
+
+/** `opus (Opus 5.6)`, or the bare id when it says enough. */
+export function modelLabel(choices: Choice[], value: string): string {
+  const choice = choices.find((c) => c.value === value);
+  const name = choice && modelName(choice);
+  return name ? `${value} (${name})` : value;
 }
 
 export function readOffer(created: unknown): Offer {
@@ -84,8 +114,9 @@ export function autoMode(choices: Choice[]): string | undefined {
 const base = (value: string) => value.toLowerCase().replace(/\[.*$/, '');
 
 /**
- * The choice `wanted` names: the exact value, then a case-insensitive one, then one whose value or name starts
- * with it, then one that contains it. Cursor's variants (`claude-opus-5-5[effort=high,…]`) share a base, so
+ * The choice `wanted` names: the exact value, then a case-insensitive one, then its label or its name written as an
+ * id (`claude-opus-5-6` for the `opus` named "Opus 5.6"), then one whose value or name starts with it, then one that
+ * contains it. Cursor's variants (`claude-opus-5-5[effort=high,…]`) share a base, so
  * `effort` picks among them when given.
  */
 export function pickModel(choices: Choice[], wanted: string, effort?: string): { value?: string; ambiguous?: string[] } {
@@ -94,6 +125,7 @@ export function pickModel(choices: Choice[], wanted: string, effort?: string): {
   if (exact.length === 1) return { value: exact[0].value };
   const tiers = [
     choices.filter((c) => c.value.toLowerCase() === q || c.name?.toLowerCase() === q || base(c.value) === q),
+    choices.filter((c) => modelLabel([c], c.value).toLowerCase() === q || (c.name && nameKey(c.name) === nameKey(wanted))),
     choices.filter((c) => base(c.value).startsWith(q) || c.name?.toLowerCase().startsWith(q)),
     choices.filter((c) => base(c.value).includes(q) || c.name?.toLowerCase().includes(q)),
   ];
@@ -140,8 +172,8 @@ function resolveModel(offer: Offer, wanted: ModelChange, strict: boolean): strin
   if (model) {
     if (!choices.length) throw new Error(`this harness does not offer a model choice over ACP, so model "${model}" cannot be set`);
     const picked = pickModel(choices, model, offer.effort ? undefined : effort);
-    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).join(', ')}`);
-    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => c.value).join(', ')}`);
+    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).map((v) => modelLabel(choices, v)).join(', ')}`);
+    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => modelLabel(choices, c.value)).join(', ')}`);
     id = picked.value;
   }
   if (effort && !offer.effort) {
@@ -221,7 +253,7 @@ export class SessionSettings {
     const model = resolveModel(this.offer, wanted, !startup);
     if (model) {
       await this.set('model', model);
-      settings.push(`model ${model}`);
+      settings.push(`model ${modelLabel(this.offer.model?.choices ?? [], model)}`);
     }
     if (wanted.effort) {
       if (this.offer.effort) {

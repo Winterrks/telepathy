@@ -74,7 +74,7 @@ export async function listOptions(args: OptionsArgs, cwd?: string): Promise<Devi
 export function formatOptions(devices: DeviceOptions[]): string {
   return devices.map(({ device, harnesses, error }) => {
     const rows = harnesses.filter((h) => h.installed || harnesses.length === 1).map((h) => {
-      const models = h.models.length ? h.models.join(', ') : 'no model selector';
+      const models = h.models.length ? h.models.map((id) => (h.modelNames?.[id] ? `${id} (${h.modelNames[id]})` : id)).join(', ') : 'no model selector';
       const efforts = h.efforts.length ? ` · effort: ${h.efforts.join(', ')}` : '';
       return `  ${h.harness}  ${h.note ?? models + efforts}`;
     });

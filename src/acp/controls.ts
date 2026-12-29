@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AcpSession } from './host.ts';
-import { type ModelChange, type Offer, SessionSettings } from '../agent/configure.ts';
+import { type ModelChange, modelLabel, type Offer, SessionSettings } from '../agent/configure.ts';
 import { type AgentEntry, hostAlive, readState } from '../agent/spec.ts';
 import { ensureDir, readJson, writeJsonAtomic } from '../core/paths.ts';
 import { MAX_MESSAGE_CHARS } from '../core/messages.ts';
@@ -45,7 +45,10 @@ export function commandProblem(cmd: ControlCommand): string | undefined {
  */
 export function waitingChange(wanted: ModelChange, offer: Pick<Offer, 'model' | 'effort'>): string {
   const keys = (['model', 'effort'] as const).filter((key) => wanted[key]);
-  const now = keys.flatMap((key) => (offer[key]?.current ? [`${key} ${offer[key].current}`] : []));
+  const now = keys.flatMap((key) => {
+    const { current, choices } = offer[key] ?? {};
+    return current ? [`${key} ${key === 'model' ? modelLabel(choices ?? [], current) : current}`] : [];
+  });
   return (
     `Not applied yet: the agent is in the middle of a turn. ${keys.map((key) => `${key} ${wanted[key]}`).join(' and ')} will be set when that turn ends. ` +
     `Until then it goes on with ${now.length ? now.join(' and ') : 'its current settings'}, also for a message you send it now that joins this turn. ` +
@@ -121,7 +124,7 @@ export function serveControls(
         write(`\n\n> ${done}\n`);
       } catch (err) {
         const { model, effort } = settings.offer;
-        const actual = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
+        const actual = [model?.current && `model ${modelLabel(model.choices, model.current)}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
         error = (err as Error).message + (actual.length ? ` Current settings: ${actual.join(', ')}.` : '');
         result = { ok: false, error };
         if (!closed) write(`\n\n> Settings change failed. ${error}\n`);

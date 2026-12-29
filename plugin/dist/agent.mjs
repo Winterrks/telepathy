@@ -5113,19 +5113,19 @@ function requestInfo(params, label) {
 }
 function simpleCommands(line) {
   const commands = [];
-  let words2 = [];
+  let words3 = [];
   let word = "";
   let inWord = false;
   let quote;
   const endWord = () => {
-    if (inWord) words2.push(word);
+    if (inWord) words3.push(word);
     word = "";
     inWord = false;
   };
   const endCommand = () => {
     endWord();
-    if (words2.length) commands.push(words2);
-    words2 = [];
+    if (words3.length) commands.push(words3);
+    words3 = [];
   };
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -5183,17 +5183,17 @@ function simpleCommands(line) {
   return commands;
 }
 var wordsOf = (entry) => simpleCommands(entry)?.[0] ?? [];
-function plain(words2) {
-  if (words2[0] !== "git") return words2;
+function plain(words3) {
+  if (words3[0] !== "git") return words3;
   const out = ["git"];
   let i = 1;
-  for (; i < words2.length; i++) {
-    if (words2[i] === "-C" && i + 1 < words2.length) i++;
-    else if (words2[i] !== "--no-pager") break;
+  for (; i < words3.length; i++) {
+    if (words3[i] === "-C" && i + 1 < words3.length) i++;
+    else if (words3[i] !== "--no-pager") break;
   }
-  return [...out, ...words2.slice(i)];
+  return [...out, ...words3.slice(i)];
 }
-var harmless = (words2) => words2[0] === "cd" && words2.length <= 2;
+var harmless = (words3) => words3[0] === "cd" && words3.length <= 2;
 var inside = (file, root) => {
   const rel = path24.relative(path24.resolve(root), path24.resolve(root, file));
   return rel === "" || !rel.startsWith("..") && !path24.isAbsolute(rel);
@@ -5213,8 +5213,8 @@ function allowedBy(policy, request, roots = []) {
   const used = /* @__PURE__ */ new Set();
   for (const part of parts) {
     if (harmless(part)) continue;
-    const words2 = plain(part);
-    const hit = prefixes.find((p) => p.words.length > 0 && p.words.length <= words2.length && p.words.every((w, i) => w === words2[i]));
+    const words3 = plain(part);
+    const hit = prefixes.find((p) => p.words.length > 0 && p.words.length <= words3.length && p.words.every((w, i) => w === words3[i]));
     if (!hit) return void 0;
     used.add(hit.entry);
   }
@@ -5285,8 +5285,8 @@ function suggestPrefixes(request) {
   const out = [];
   for (const part of parts) {
     if (harmless(part)) continue;
-    const words2 = plain(part);
-    const [first, second, third] = words2;
+    const words3 = plain(part);
+    const [first, second, third] = words3;
     if (!first || RUNNERS.has(first) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return [];
     const sub = (word) => !!word && /^[a-z][\w:.-]*$/i.test(word);
     let prefix = first;
@@ -5602,8 +5602,25 @@ function flatten(options) {
   return options.flatMap((item) => {
     const entry = item ?? {};
     if (Array.isArray(entry.options)) return flatten(entry.options);
-    return typeof entry.value === "string" ? [{ value: entry.value, name: typeof entry.name === "string" ? entry.name : void 0 }] : [];
+    return typeof entry.value === "string" ? [{
+      value: entry.value,
+      name: typeof entry.name === "string" ? entry.name : void 0,
+      ...typeof entry.description === "string" ? { description: entry.description } : {}
+    }] : [];
   });
+}
+var words2 = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+function modelName(choice) {
+  if (/\d/.test(choice.value)) return void 0;
+  const isDefault = /^default\b/i.test(choice.name ?? choice.value);
+  const name = (isDefault ? choice.description?.split(" \xB7 ")[0] : choice.name)?.replace(/\s+/g, " ").trim();
+  return name && name.length <= 60 && /\d/.test(name) ? name : void 0;
+}
+var nameKey = (text) => words2(text).filter((word) => word !== "claude").join(" ");
+function modelLabel(choices, value) {
+  const choice = choices.find((c) => c.value === value);
+  const name = choice && modelName(choice);
+  return name ? `${value} (${name})` : value;
 }
 function readOffer(created) {
   const root = created ?? {};
@@ -5647,6 +5664,7 @@ function pickModel(choices, wanted, effort) {
   if (exact.length === 1) return { value: exact[0].value };
   const tiers = [
     choices.filter((c) => c.value.toLowerCase() === q || c.name?.toLowerCase() === q || base(c.value) === q),
+    choices.filter((c) => modelLabel([c], c.value).toLowerCase() === q || c.name && nameKey(c.name) === nameKey(wanted)),
     choices.filter((c) => base(c.value).startsWith(q) || c.name?.toLowerCase().startsWith(q)),
     choices.filter((c) => base(c.value).includes(q) || c.name?.toLowerCase().includes(q))
   ];
@@ -5675,8 +5693,8 @@ function resolveModel(offer, wanted, strict) {
   if (model) {
     if (!choices.length) throw new Error(`this harness does not offer a model choice over ACP, so model "${model}" cannot be set`);
     const picked = pickModel(choices, model, offer.effort ? void 0 : effort);
-    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).join(", ")}`);
-    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => c.value).join(", ")}`);
+    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).map((v) => modelLabel(choices, v)).join(", ")}`);
+    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => modelLabel(choices, c.value)).join(", ")}`);
     id = picked.value;
   }
   if (effort && !offer.effort) {
@@ -5739,7 +5757,7 @@ var SessionSettings = class {
     const model = resolveModel(this.offer, wanted, !startup);
     if (model) {
       await this.set("model", model);
-      settings.push(`model ${model}`);
+      settings.push(`model ${modelLabel(this.offer.model?.choices ?? [], model)}`);
     }
     if (wanted.effort) {
       if (this.offer.effort) {
@@ -5828,7 +5846,10 @@ function commandProblem(cmd) {
 }
 function waitingChange(wanted, offer) {
   const keys = ["model", "effort"].filter((key) => wanted[key]);
-  const now2 = keys.flatMap((key) => offer[key]?.current ? [`${key} ${offer[key].current}`] : []);
+  const now2 = keys.flatMap((key) => {
+    const { current, choices } = offer[key] ?? {};
+    return current ? [`${key} ${key === "model" ? modelLabel(choices ?? [], current) : current}`] : [];
+  });
   return `Not applied yet: the agent is in the middle of a turn. ${keys.map((key) => `${key} ${wanted[key]}`).join(" and ")} will be set when that turn ends. Until then it goes on with ${now2.length ? now2.join(" and ") : "its current settings"}, also for a message you send it now that joins this turn. The transcript then says "Applied", or why the change failed.`;
 }
 function serveControls(dir, session, settings, write, submit, changed2) {
@@ -5895,7 +5916,7 @@ function serveControls(dir, session, settings, write, submit, changed2) {
 `);
       } catch (err) {
         const { model, effort } = settings.offer;
-        const actual = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
+        const actual = [model?.current && `model ${modelLabel(model.choices, model.current)}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
         error = err.message + (actual.length ? ` Current settings: ${actual.join(", ")}.` : "");
         result = { ok: false, error };
         if (!closed) write(`
@@ -6860,12 +6881,12 @@ ${rawFinal}`;
 
 \u2014 turn ended${result.error ? `: ${result.error}` : result.stopReason ? `: ${result.stopReason}` : ""}
 `);
-    const words2 = result.error && /^internal error\.?$/i.test(result.error) && rawFinal ? `${rawFinal}
+    const words3 = result.error && /^internal error\.?$/i.test(result.error) && rawFinal ? `${rawFinal}
 
 ${result.error}` : result.error ?? notice;
-    const failed2 = words2 !== void 0;
+    const failed2 = words3 !== void 0;
     const why = !failed2 && result.stopReason && result.stopReason !== "end_turn" ? `The turn stopped: ${result.stopReason}.` : "";
-    const body = failed2 ? [held, words2].filter(Boolean).join("\n\n") : [final || "(The turn ended without a final message.)", why].filter(Boolean).join("\n\n");
+    const body = failed2 ? [held, words3].filter(Boolean).join("\n\n") : [final || "(The turn ended without a final message.)", why].filter(Boolean).join("\n\n");
     if (stopRequested || standalone || result.error === "agent exited") return;
     void offerToTask({ kind: "result", body, ...failed2 ? { failed: true } : {} }).then((taken) => {
       if (taken) write(`
@@ -7158,7 +7179,7 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
 ${text}`);
     }, void 0, true),
     ({ model, effort }) => {
-      const current = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`];
+      const current = [model?.current && `model ${modelLabel(model.choices, model.current)}`, effort?.current && `effort ${effort.current}`];
       state.settings = [...(state.settings ?? []).filter((s) => s.startsWith("mode ")), ...current.filter((s) => !!s)];
       spec.model = model?.choices.some((c) => c.value === model.current) ? model.current : void 0;
       spec.effort = effort?.choices.some((c) => c.value === effort.current) ? effort.current : void 0;

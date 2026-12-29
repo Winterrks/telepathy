@@ -17,7 +17,7 @@ import { isStillSameProcess, procStart } from '../core/proc.ts';
 import { removeCleanWorktree } from './worktree.ts';
 import { writeStatus } from '../core/status.ts';
 import { claimPluginSession, clearHosted, holdPluginSession, registerHostedPeer, startInboxPump, writeHeadlessRecord, writeHosted } from '../headless/peer.ts';
-import { SessionSettings } from './configure.ts';
+import { modelLabel, SessionSettings } from './configure.ts';
 import { maintainOnUse } from '../history/maintenance.ts';
 import { serveControls } from '../acp/controls.ts';
 import { allowedBy, readPolicy, requestInfo, suggestPrefixes } from './policy.ts';
@@ -633,7 +633,7 @@ export async function runAgent(dir: string): Promise<number> {
     }, undefined, true),
     ({ model, effort }) => {
       // A stopped child resumes on its last selections, including a model's new default effort.
-      const current = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`];
+      const current = [model?.current && `model ${modelLabel(model.choices, model.current)}`, effort?.current && `effort ${effort.current}`];
       state.settings = [...(state.settings ?? []).filter((s) => s.startsWith('mode ')), ...current.filter((s): s is string => !!s)];
       spec.model = model?.choices.some((c) => c.value === model.current) ? model.current : undefined;
       spec.effort = effort?.choices.some((c) => c.value === effort.current) ? effort.current : undefined;

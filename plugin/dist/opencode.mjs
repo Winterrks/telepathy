@@ -25018,7 +25018,7 @@ var TOOLS = {
   },
   list_options: {
     title: "List installed ACP harnesses and models by device",
-    description: "List available ACP launchers, model IDs and effort choices here and on allowed devices. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.",
+    description: "List available ACP launchers, model IDs and effort choices here and on allowed devices. An ID with no version in it comes with the version it stands for, like `opus (Opus 5.6)`: pass either as the model. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.",
     args: {
       harness: external_exports.string().optional().describe("Only this ACP harness, e.g. codex or claude"),
       device: external_exports.string().optional().describe("local for this machine, a device name such as laptop, or all"),
@@ -25130,8 +25130,18 @@ function flatten(options) {
   return options.flatMap((item) => {
     const entry = item ?? {};
     if (Array.isArray(entry.options)) return flatten(entry.options);
-    return typeof entry.value === "string" ? [{ value: entry.value, name: typeof entry.name === "string" ? entry.name : void 0 }] : [];
+    return typeof entry.value === "string" ? [{
+      value: entry.value,
+      name: typeof entry.name === "string" ? entry.name : void 0,
+      ...typeof entry.description === "string" ? { description: entry.description } : {}
+    }] : [];
   });
+}
+function modelName(choice) {
+  if (/\d/.test(choice.value)) return void 0;
+  const isDefault = /^default\b/i.test(choice.name ?? choice.value);
+  const name = (isDefault ? choice.description?.split(" \xB7 ")[0] : choice.name)?.replace(/\s+/g, " ").trim();
+  return name && name.length <= 60 && /\d/.test(name) ? name : void 0;
 }
 function readOffer(created) {
   const root = created ?? {};
@@ -25929,7 +25939,18 @@ function selectedHarness(name) {
 }
 function describe3(agent, offer, source) {
   const values = (field) => [...new Set(offer[field]?.choices.map((c) => c.value) ?? [])];
-  return { harness: agent, installed: true, source, models: values("model"), efforts: values("effort") };
+  const named = (offer.model?.choices ?? []).flatMap((c) => {
+    const name = modelName(c);
+    return name ? [[c.value, name]] : [];
+  });
+  return {
+    harness: agent,
+    installed: true,
+    source,
+    models: values("model"),
+    ...named.length ? { modelNames: Object.fromEntries(named) } : {},
+    efforts: values("effort")
+  };
 }
 var probes2 = /* @__PURE__ */ new Map();
 async function probe(h, bin, cwd) {
@@ -26035,7 +26056,7 @@ async function listOptions(args, cwd) {
 function formatOptions(devices) {
   return devices.map(({ device, harnesses: harnesses2, error: error62 }) => {
     const rows = harnesses2.filter((h) => h.installed || harnesses2.length === 1).map((h) => {
-      const models = h.models.length ? h.models.join(", ") : "no model selector";
+      const models = h.models.length ? h.models.map((id) => h.modelNames?.[id] ? `${id} (${h.modelNames[id]})` : id).join(", ") : "no model selector";
       const efforts = h.efforts.length ? ` \xB7 effort: ${h.efforts.join(", ")}` : "";
       return `  ${h.harness}  ${h.note ?? models + efforts}`;
     });

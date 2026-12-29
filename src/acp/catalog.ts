@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { startAcpSession } from './host.ts';
 import { liveSettings } from './controls.ts';
-import { readOffer, type Offer } from '../agent/configure.ts';
+import { modelName, readOffer, type Offer } from '../agent/configure.ts';
 import { runningEntries } from '../agent/spec.ts';
 import { acpArgs, canonicalRunAgent, harnesses, type Harness, resolvedAcpBin } from '../cli/harnesses.ts';
 import { launchEnv } from '../cli/launch.ts';
@@ -13,6 +13,8 @@ export interface HarnessOptions {
   harness: Agent;
   installed: boolean;
   models: string[];
+  /** Which version an id stands for, for the ids that have none: `{ opus: 'Opus 5.6' }`. */
+  modelNames?: Record<string, string>;
   efforts: string[];
   source?: 'session' | 'probe';
   note?: string;
@@ -27,7 +29,15 @@ export function selectedHarness(name?: string): Agent | undefined {
 
 function describe(agent: Agent, offer: Offer, source: HarnessOptions['source']): HarnessOptions {
   const values = (field: 'model' | 'effort') => [...new Set(offer[field]?.choices.map((c) => c.value) ?? [])];
-  return { harness: agent, installed: true, source, models: values('model'), efforts: values('effort') };
+  const named = (offer.model?.choices ?? []).flatMap((c) => {
+    const name = modelName(c);
+    return name ? [[c.value, name] as const] : [];
+  });
+  return {
+    harness: agent, installed: true, source, models: values('model'),
+    ...(named.length ? { modelNames: Object.fromEntries(named) } : {}),
+    efforts: values('effort'),
+  };
 }
 
 // Do not start a second adapter when an active host has the choices. Prefer session/options to session/new.

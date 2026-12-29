@@ -89,7 +89,7 @@ export const TOOLS = {
   },
   list_options: {
     title: 'List installed ACP harnesses and models by device',
-    description: 'List available ACP launchers, model IDs and effort choices here and on allowed devices. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.',
+    description: 'List available ACP launchers, model IDs and effort choices here and on allowed devices. An ID with no version in it comes with the version it stands for, like `opus (Opus 5.6)`: pass either as the model. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.',
     args: {
       harness: z.string().optional().describe('Only this ACP harness, e.g. codex or claude'),
       device: z.string().optional().describe('local for this machine, a device name such as laptop, or all'),

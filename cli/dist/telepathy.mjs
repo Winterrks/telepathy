@@ -4374,8 +4374,23 @@ function flatten(options2) {
   return options2.flatMap((item) => {
     const entry = item ?? {};
     if (Array.isArray(entry.options)) return flatten(entry.options);
-    return typeof entry.value === "string" ? [{ value: entry.value, name: typeof entry.name === "string" ? entry.name : void 0 }] : [];
+    return typeof entry.value === "string" ? [{
+      value: entry.value,
+      name: typeof entry.name === "string" ? entry.name : void 0,
+      ...typeof entry.description === "string" ? { description: entry.description } : {}
+    }] : [];
   });
+}
+function modelName(choice) {
+  if (/\d/.test(choice.value)) return void 0;
+  const isDefault = /^default\b/i.test(choice.name ?? choice.value);
+  const name = (isDefault ? choice.description?.split(" \xB7 ")[0] : choice.name)?.replace(/\s+/g, " ").trim();
+  return name && name.length <= 60 && /\d/.test(name) ? name : void 0;
+}
+function modelLabel(choices, value2) {
+  const choice = choices.find((c) => c.value === value2);
+  const name = choice && modelName(choice);
+  return name ? `${value2} (${name})` : value2;
 }
 function readOffer(created) {
   const root = created ?? {};
@@ -4417,6 +4432,7 @@ function pickModel(choices, wanted, effort) {
   if (exact.length === 1) return { value: exact[0].value };
   const tiers = [
     choices.filter((c) => c.value.toLowerCase() === q || c.name?.toLowerCase() === q || base(c.value) === q),
+    choices.filter((c) => modelLabel([c], c.value).toLowerCase() === q || c.name && nameKey(c.name) === nameKey(wanted)),
     choices.filter((c) => base(c.value).startsWith(q) || c.name?.toLowerCase().startsWith(q)),
     choices.filter((c) => base(c.value).includes(q) || c.name?.toLowerCase().includes(q))
   ];
@@ -4444,8 +4460,8 @@ function resolveModel(offer, wanted, strict) {
   if (model) {
     if (!choices.length) throw new Error(`this harness does not offer a model choice over ACP, so model "${model}" cannot be set`);
     const picked = pickModel(choices, model, offer.effort ? void 0 : effort);
-    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).join(", ")}`);
-    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => c.value).join(", ")}`);
+    if (picked.ambiguous) throw new Error(`model "${model}" matches ${picked.ambiguous.length} models: ${picked.ambiguous.slice(0, 12).map((v) => modelLabel(choices, v)).join(", ")}`);
+    if (!picked.value) throw new Error(`no model matches "${model}". Available: ${choices.slice(0, 40).map((c) => modelLabel(choices, c.value)).join(", ")}`);
     id = picked.value;
   }
   if (effort && !offer.effort) {
@@ -4512,11 +4528,13 @@ async function applyReviewerSettings(request, sessionId, created, wantedModel) {
   }
   return settings;
 }
-var tail, base, variantEffort, SessionSettings, CHEAP, LARGE, withEffort;
+var words2, nameKey, tail, base, variantEffort, SessionSettings, CHEAP, LARGE, withEffort;
 var init_configure = __esm({
   "src/agent/configure.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
+    words2 = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    nameKey = (text) => words2(text).filter((word) => word !== "claude").join(" ");
     tail = (value2) => value2.toLowerCase().split(/[#/]/).pop() ?? "";
     base = (value2) => value2.toLowerCase().replace(/\[.*$/, "");
     variantEffort = (id) => /[[,](?:effort|reasoning_effort|reasoning)=([^,\]]+)/i.exec(id)?.[1];
@@ -4566,7 +4584,7 @@ var init_configure = __esm({
         const model = resolveModel(this.offer, wanted, !startup);
         if (model) {
           await this.set("model", model);
-          settings.push(`model ${model}`);
+          settings.push(`model ${modelLabel(this.offer.model?.choices ?? [], model)}`);
         }
         if (wanted.effort) {
           if (this.offer.effort) {
@@ -4820,7 +4838,10 @@ function commandProblem(cmd) {
 }
 function waitingChange(wanted, offer) {
   const keys = ["model", "effort"].filter((key) => wanted[key]);
-  const now2 = keys.flatMap((key) => offer[key]?.current ? [`${key} ${offer[key].current}`] : []);
+  const now2 = keys.flatMap((key) => {
+    const { current, choices } = offer[key] ?? {};
+    return current ? [`${key} ${key === "model" ? modelLabel(choices ?? [], current) : current}`] : [];
+  });
   return `Not applied yet: the agent is in the middle of a turn. ${keys.map((key) => `${key} ${wanted[key]}`).join(" and ")} will be set when that turn ends. Until then it goes on with ${now2.length ? now2.join(" and ") : "its current settings"}, also for a message you send it now that joins this turn. The transcript then says "Applied", or why the change failed.`;
 }
 function serveControls(dir, session, settings, write, submit, changed2) {
@@ -4887,7 +4908,7 @@ function serveControls(dir, session, settings, write, submit, changed2) {
 `);
       } catch (err) {
         const { model, effort } = settings.offer;
-        const actual = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
+        const actual = [model?.current && `model ${modelLabel(model.choices, model.current)}`, effort?.current && `effort ${effort.current}`].filter(Boolean);
         error62 = err.message + (actual.length ? ` Current settings: ${actual.join(", ")}.` : "");
         result = { ok: false, error: error62 };
         if (!closed) write(`
@@ -6896,7 +6917,18 @@ function selectedHarness(name) {
 }
 function describe(agent, offer, source) {
   const values = (field) => [...new Set(offer[field]?.choices.map((c) => c.value) ?? [])];
-  return { harness: agent, installed: true, source, models: values("model"), efforts: values("effort") };
+  const named = (offer.model?.choices ?? []).flatMap((c) => {
+    const name = modelName(c);
+    return name ? [[c.value, name]] : [];
+  });
+  return {
+    harness: agent,
+    installed: true,
+    source,
+    models: values("model"),
+    ...named.length ? { modelNames: Object.fromEntries(named) } : {},
+    efforts: values("effort")
+  };
 }
 async function probe(h, bin, cwd) {
   const key = JSON.stringify([h.agent, cwd, bin]);
@@ -8644,19 +8676,19 @@ function requestInfo(params, label) {
 }
 function simpleCommands(line) {
   const commands = [];
-  let words2 = [];
+  let words3 = [];
   let word = "";
   let inWord = false;
   let quote;
   const endWord = () => {
-    if (inWord) words2.push(word);
+    if (inWord) words3.push(word);
     word = "";
     inWord = false;
   };
   const endCommand = () => {
     endWord();
-    if (words2.length) commands.push(words2);
-    words2 = [];
+    if (words3.length) commands.push(words3);
+    words3 = [];
   };
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -8713,15 +8745,15 @@ function simpleCommands(line) {
   endCommand();
   return commands;
 }
-function plain(words2) {
-  if (words2[0] !== "git") return words2;
+function plain(words3) {
+  if (words3[0] !== "git") return words3;
   const out = ["git"];
   let i = 1;
-  for (; i < words2.length; i++) {
-    if (words2[i] === "-C" && i + 1 < words2.length) i++;
-    else if (words2[i] !== "--no-pager") break;
+  for (; i < words3.length; i++) {
+    if (words3[i] === "-C" && i + 1 < words3.length) i++;
+    else if (words3[i] !== "--no-pager") break;
   }
-  return [...out, ...words2.slice(i)];
+  return [...out, ...words3.slice(i)];
 }
 function allowedBy(policy, request, roots = []) {
   const entries3 = normalizeEntries(policy.allow);
@@ -8738,8 +8770,8 @@ function allowedBy(policy, request, roots = []) {
   const used = /* @__PURE__ */ new Set();
   for (const part of parts) {
     if (harmless(part)) continue;
-    const words2 = plain(part);
-    const hit = prefixes.find((p) => p.words.length > 0 && p.words.length <= words2.length && p.words.every((w, i) => w === words2[i]));
+    const words3 = plain(part);
+    const hit = prefixes.find((p) => p.words.length > 0 && p.words.length <= words3.length && p.words.every((w, i) => w === words3[i]));
     if (!hit) return void 0;
     used.add(hit.entry);
   }
@@ -8752,8 +8784,8 @@ function suggestPrefixes(request) {
   const out = [];
   for (const part of parts) {
     if (harmless(part)) continue;
-    const words2 = plain(part);
-    const [first, second, third] = words2;
+    const words3 = plain(part);
+    const [first, second, third] = words3;
     if (!first || RUNNERS.has(first) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return [];
     const sub = (word) => !!word && /^[a-z][\w:.-]*$/i.test(word);
     let prefix = first;
@@ -8784,7 +8816,7 @@ var init_policy = __esm({
       fetch: ["fetch"]
     };
     wordsOf = (entry) => simpleCommands(entry)?.[0] ?? [];
-    harmless = (words2) => words2[0] === "cd" && words2.length <= 2;
+    harmless = (words3) => words3[0] === "cd" && words3.length <= 2;
     inside = (file2, root) => {
       const rel = path37.relative(path37.resolve(root), path37.resolve(root, file2));
       return rel === "" || !rel.startsWith("..") && !path37.isAbsolute(rel);
@@ -9372,7 +9404,7 @@ async function listOptions(args, cwd) {
 function formatOptions(devices) {
   return devices.map(({ device, harnesses: harnesses2, error: error62 }) => {
     const rows = harnesses2.filter((h) => h.installed || harnesses2.length === 1).map((h) => {
-      const models = h.models.length ? h.models.join(", ") : "no model selector";
+      const models = h.models.length ? h.models.map((id) => h.modelNames?.[id] ? `${id} (${h.modelNames[id]})` : id).join(", ") : "no model selector";
       const efforts = h.efforts.length ? ` \xB7 effort: ${h.efforts.join(", ")}` : "";
       return `  ${h.harness}  ${h.note ?? models + efforts}`;
     });
@@ -30180,7 +30212,7 @@ var init_tools2 = __esm({
       },
       list_options: {
         title: "List installed ACP harnesses and models by device",
-        description: "List available ACP launchers, model IDs and effort choices here and on allowed devices. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.",
+        description: "List available ACP launchers, model IDs and effort choices here and on allowed devices. An ID with no version in it comes with the version it stands for, like `opus (Opus 5.6)`: pass either as the model. Uses a live session or session/options when available, otherwise a short session/new without a prompt. Omit both filters to see all devices and harnesses.",
         args: {
           harness: external_exports.string().optional().describe("Only this ACP harness, e.g. codex or claude"),
           device: external_exports.string().optional().describe("local for this machine, a device name such as laptop, or all"),
@@ -34317,14 +34349,14 @@ async function grokbotCommand(argv) {
     return 0;
   }
   if (sub === "send") {
-    const [name, to, ...words2] = rest;
+    const [name, to, ...words3] = rest;
     const slug = needName(name, "telepathy grokbot send <name> <to> <message | ->");
-    if (!to || !words2.length) throw new Error("Usage: telepathy grokbot send <name> <to> <message | ->");
+    if (!to || !words3.length) throw new Error("Usage: telepathy grokbot send <name> <to> <message | ->");
     const record3 = readHeadlessRecord("grok", slug);
     if (!record3 || !isSameProcess(record3.pid, record3.procStart)) throw new Error(`grok:${slug} is not running. Start it with \`telepathy grokbot start ${slug}\`.`);
     const self2 = readPeer(record3.peerId);
     if (!self2) throw new Error(`grok:${slug} is not registered yet. Try again in a moment.`);
-    const body = words2.length === 1 && words2[0] === "-" ? await readStdin() : words2.join(" ");
+    const body = words3.length === 1 && words3[0] === "-" ? await readStdin() : words3.join(" ");
     const result = await sendMessage(self2, to, body);
     if (!result.ok) {
       console.log(result.error);
@@ -34964,12 +34996,12 @@ ${rawFinal}`;
 
 \u2014 turn ended${result.error ? `: ${result.error}` : result.stopReason ? `: ${result.stopReason}` : ""}
 `);
-    const words2 = result.error && /^internal error\.?$/i.test(result.error) && rawFinal ? `${rawFinal}
+    const words3 = result.error && /^internal error\.?$/i.test(result.error) && rawFinal ? `${rawFinal}
 
 ${result.error}` : result.error ?? notice;
-    const failed5 = words2 !== void 0;
+    const failed5 = words3 !== void 0;
     const why = !failed5 && result.stopReason && result.stopReason !== "end_turn" ? `The turn stopped: ${result.stopReason}.` : "";
-    const body = failed5 ? [held, words2].filter(Boolean).join("\n\n") : [final || "(The turn ended without a final message.)", why].filter(Boolean).join("\n\n");
+    const body = failed5 ? [held, words3].filter(Boolean).join("\n\n") : [final || "(The turn ended without a final message.)", why].filter(Boolean).join("\n\n");
     if (stopRequested || standalone || result.error === "agent exited") return;
     void offerToTask({ kind: "result", body, ...failed5 ? { failed: true } : {} }).then((taken) => {
       if (taken) write(`
@@ -35262,7 +35294,7 @@ Started by ${spec.parent.address} [${spec.parent.id}] at ${(/* @__PURE__ */ new 
 ${text}`);
     }, void 0, true),
     ({ model, effort }) => {
-      const current = [model?.current && `model ${model.current}`, effort?.current && `effort ${effort.current}`];
+      const current = [model?.current && `model ${modelLabel(model.choices, model.current)}`, effort?.current && `effort ${effort.current}`];
       state.settings = [...(state.settings ?? []).filter((s) => s.startsWith("mode ")), ...current.filter((s) => !!s)];
       spec.model = model?.choices.some((c) => c.value === model.current) ? model.current : void 0;
       spec.effort = effort?.choices.some((c) => c.value === effort.current) ? effort.current : void 0;
@@ -45755,8 +45787,8 @@ var identity = (agent = "codex") => ({
   hasListener: false,
   hasServer: false
 });
-async function messageText(words2) {
-  if (words2.length === 1 && words2[0] === "-" || !words2.length && !process.stdin.isTTY) {
+async function messageText(words3) {
+  if (words3.length === 1 && words3[0] === "-" || !words3.length && !process.stdin.isTTY) {
     let text = "";
     for await (const part of process.stdin.setEncoding("utf8")) {
       text += part;
@@ -45764,7 +45796,7 @@ async function messageText(words2) {
     }
     return text;
   }
-  return words2.join(" ");
+  return words3.join(" ");
 }
 var aliases = {
   webui: "web",
@@ -45848,9 +45880,9 @@ async function runConsole(cmd, args) {
   if (cmd === "start-agent") {
     const harness = selectedHarness(v.harness ?? first);
     if (!harness) throw new Error("Specify a harness. Use telepathy list-options to see them.");
-    const words2 = v.harness ? positionals : rest;
-    if (v.prompt && words2.length) throw new Error("Specify a single prompt.");
-    const prompt = v.prompt ?? (words2.length ? await messageText(words2) : "");
+    const words3 = v.harness ? positionals : rest;
+    if (v.prompt && words3.length) throw new Error("Specify a single prompt.");
+    const prompt = v.prompt ?? (words3.length ? await messageText(words3) : "");
     const description = v.description || v.name || `${harness} session`;
     return output2(await startChild(identity(harness), {
       harness,

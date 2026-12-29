@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { agentAuthMethod } from '../src/acp/host.ts';
-import { autoMode, cheapestModel, readOnlyMode, pickModel } from '../src/agent/configure.ts';
+import { autoMode, cheapestModel, modelLabel, readOffer, readOnlyMode, pickModel } from '../src/agent/configure.ts';
 import { allowedBy, requestInfo, simpleCommands, suggestPrefixes } from '../src/agent/policy.ts';
 import { parseVerdict } from '../src/agent/reviewer.ts';
 import { explainStartError } from '../src/agent/host.ts';
@@ -37,6 +37,27 @@ describe('choosing mode and model', () => {
     assert.equal(agentAuthMethod({ authMethods: [{ id: 'copilot-login', _meta: { 'terminal-auth': { command: 'copilot' } } }] }), undefined);
     assert.equal(agentAuthMethod({ authMethods: [{ id: 'a' }, { id: 'b' }] }), undefined, 'two choices are not ours to make');
     assert.equal(agentAuthMethod({}), undefined);
+  });
+
+  test('an id that does not say which model it is comes with its name, and either one picks it', () => {
+    // As claude-agent-acp 0.120.1 lists them.
+    const offer = readOffer({
+      configOptions: [{
+        id: 'model', category: 'model', currentValue: 'opus',
+        options: [
+          { value: 'default', name: 'Default (recommended)', description: 'Opus 5.6' },
+          { value: 'opus', name: 'Opus 5.6', description: 'For complex work and everyday tasks' },
+          { value: 'claude-opus-5-5', name: 'Opus 5.5', description: 'For complex work and everyday tasks' },
+          { value: 'claude-opus-5', name: 'Opus 5', description: 'For complex work and everyday tasks' },
+        ],
+      }],
+    });
+    const models = offer.model!.choices;
+    assert.deepEqual(models.map((c) => modelLabel(models, c.value)), ['default (Opus 5.6)', 'opus (Opus 5.6)', 'claude-opus-5-5', 'claude-opus-5']);
+    for (const wanted of ['opus', 'Opus 5.6', 'claude-opus-5-6', 'opus (Opus 5.6)']) assert.deepEqual(pickModel(models, wanted), { value: 'opus' }, wanted);
+    assert.deepEqual(pickModel(models, 'opus 5'), { value: 'claude-opus-5' });
+    assert.deepEqual(pickModel(models, 'claude-opus-5-7'), {});
+    assert.equal(modelLabel([{ value: 'openrouter/anthropic/claude-opus-5.6', name: 'OpenRouter/Claude Opus 5.6' }], 'openrouter/anthropic/claude-opus-5.6'), 'openrouter/anthropic/claude-opus-5.6');
   });
 
   test('a model is matched by id, by a unique part, and Cursor variants by effort', () => {
