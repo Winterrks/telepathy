@@ -65,4 +65,4 @@ hold up what you typed.
 ## Starting agents
 
 `start_agent` works in a task like in any other session: the agent's report wakes the task. WorkBuddy itself can't be
-started as an agent, because it is a desktop app without an ACP mode. [CodeBuddy Code](codebuddy.md) can.
+started as an agent, because it is a desktop app without an ACP mode. Tencent's CLI, [WorkBuddy Code (formerly CodeBuddy Code)](codebuddy.md), can.

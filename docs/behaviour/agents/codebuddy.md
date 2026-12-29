@@ -1,6 +1,8 @@
-# CodeBuddy Code
+# WorkBuddy Code (formerly CodeBuddy Code)
 
-telepathy installs in CodeBuddy Code, Tencent's coding CLI, as a plugin. Messages arrive as messages of their own, in
+telepathy installs in WorkBuddy Code, Tencent's coding CLI, as a plugin. Tencent renamed it from CodeBuddy Code; the
+command is still `codebuddy`, and telepathy calls it `codebuddy` too. The desktop app is [WorkBuddy](workbuddy.md).
+ Messages arrive as messages of their own, in
 an idle session and in the middle of a turn.
 
 ## Install
@@ -11,13 +13,13 @@ codebuddy plugin install telepathy@telepathy
 ```
 
 Update: `codebuddy plugin marketplace update telepathy && codebuddy plugin update telepathy@telepathy`. Tested with
-CodeBuddy Code 2.192.0.
+version 2.192.0.
 
 ## How it receives
 
 | Agent | How it receives a message | Tested live |
 |---|---|---|
-| **CodeBuddy Code** | Wakes an idle session (MCP channel); mid-turn, after the running tool call | Headless (`-p`) with a stand-in model; the terminal window not yet |
+| **WorkBuddy Code** | Wakes an idle session (MCP channel); mid-turn, after the running tool call | Headless (`-p`) with a stand-in model; the terminal window not yet |
 
 | Piece | Mechanism |
 |---|---|

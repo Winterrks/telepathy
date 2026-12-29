@@ -5,8 +5,8 @@
 # telepathy-cli
 
 Your coding agents can talk to each other. Claude Code, Codex, OpenCode, Copilot CLI, Cursor, Grok, Devin,
-Antigravity, Kimi Code, Qwen Code and Kilo Code sessions find each other, message each other and hand each other
-work, on one machine or across all your devices.
+Antigravity, Kimi Code, Qwen Code, Kilo Code, WorkBuddy and WorkBuddy Code sessions find each other, message each
+other and hand each other work, on one machine or across all your devices.
 
 ```sh
 npm install -g telepathy-cli && telepathy setup
@@ -65,6 +65,6 @@ before using `--apply`. The automatic 30-day check covers new Telepathy-created 
 More at [github.com/Winterrks/telepathy](https://github.com/Winterrks/telepathy), and how it all behaves in
 [docs/behaviour](https://github.com/Winterrks/telepathy/tree/main/docs/behaviour).
 
-The version matches the plugin (`0.16.5` until the plugin version changes). One number, so a CLI and the plugin it
+The version matches the plugin (`0.17.0` until the plugin version changes). One number, so a CLI and the plugin it
 updates are the same release. The plugin package in the repository root stays `telepathy` and `private`, which is
 what OpenCode installs from git; this package is the one published to npm.

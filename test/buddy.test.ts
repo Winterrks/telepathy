@@ -22,6 +22,8 @@ describe('recognizing WorkBuddy and CodeBuddy Code', () => {
     assert.equal(is('workbuddy', '/Applications/Other.app/Contents/MacOS/Electron'), false);
     assert.equal(is('codebuddy', '/opt/homebrew/bin/codebuddy'), true);
     assert.equal(is('codebuddy', 'node', 'node /opt/homebrew/bin/codebuddy --acp'), true);
+    assert.equal(is('codebuddy', 'node', 'node /opt/homebrew/bin/codebuddy-code'), true);
+    assert.equal(is('codebuddy', 'node', 'node /opt/homebrew/bin/cbc -c'), true);
     assert.equal(is('codebuddy', '/Applications/WorkBuddy AI.app/Contents/MacOS/Electron'), false);
   });
 

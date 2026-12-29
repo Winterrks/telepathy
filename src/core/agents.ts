@@ -102,11 +102,12 @@ const SPECS: Record<Agent, AgentSpec> = {
     env: ['WORKBUDDY_STARTUP_PID'],
     nextTurnHook: true,
   },
+  // Tencent's CLI. It was renamed from CodeBuddy Code in December 2026; its commands and folders kept the old name.
   codebuddy: {
     id: 'codebuddy',
-    label: 'CodeBuddy Code',
-    names: ['codebuddy', 'cbc'],
-    script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+    label: 'WorkBuddy Code (formerly CodeBuddy Code)',
+    names: ['codebuddy', 'codebuddy-code', 'cbc'],
+    script: /(^|[\s/])(codebuddy(-code)?|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
     env: ['CODEBUDDY_PLUGIN_ROOT'],
     nextTurnHook: true,
   },

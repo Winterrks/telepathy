@@ -89,7 +89,7 @@ var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    VERSION = true ? "0.16.5" : "0.0.0-dev";
+    VERSION = true ? "0.17.0" : "0.0.0-dev";
   }
 });
 
@@ -772,11 +772,12 @@ var init_agents = __esm({
         env: ["WORKBUDDY_STARTUP_PID"],
         nextTurnHook: true
       },
+      // Tencent's CLI. It was renamed from CodeBuddy Code in December 2026; its commands and folders kept the old name.
       codebuddy: {
         id: "codebuddy",
-        label: "CodeBuddy Code",
-        names: ["codebuddy", "cbc"],
-        script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+        label: "WorkBuddy Code (formerly CodeBuddy Code)",
+        names: ["codebuddy", "codebuddy-code", "cbc"],
+        script: /(^|[\s/])(codebuddy(-code)?|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
         env: ["CODEBUDDY_PLUGIN_ROOT"],
         nextTurnHook: true
       },

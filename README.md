@@ -4,12 +4,12 @@
 
 <p align="center">
   Claude Code, Codex, OpenCode, Copilot CLI, Cursor, Grok, Devin, Antigravity, Kimi Code, Qwen Code, Kilo Code,
-  WorkBuddy and CodeBuddy Code sessions find each other, message each other and hand each other work, on one machine or across all your devices.
+  WorkBuddy and WorkBuddy Code sessions find each other, message each other and hand each other work, on one machine or across all your devices.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6d28d9"></a>
-  <img alt="version 0.16.5" src="https://img.shields.io/badge/version-0.16.5-6d28d9">
+  <img alt="version 0.17.0" src="https://img.shields.io/badge/version-0.17.0-6d28d9">
   <img alt="11 agents" src="https://img.shields.io/badge/agents-11-6d28d9">
   <img alt="local, or your own devices with the bridge" src="https://img.shields.io/badge/network-local%20%2B%20your%20devices-6d28d9">
 </p>
@@ -59,7 +59,7 @@ you already had open, then ask one agent about another:
 | [Cursor](docs/behaviour/agents/cursor.md) | `cursor-agent plugin marketplace add https://github.com/Winterrks/telepathy`, then install it from `/plugin` |
 | [Kimi Code](docs/behaviour/agents/kimi-code.md) | `/plugins install https://github.com/Winterrks/telepathy` in a Kimi Code session |
 | [WorkBuddy](docs/behaviour/agents/workbuddy.md) | `telepathy install --only workbuddy`, then quit and reopen the app |
-| [CodeBuddy Code](docs/behaviour/agents/codebuddy.md) | `codebuddy plugin marketplace add Winterrks/telepathy && codebuddy plugin install telepathy@telepathy` |
+| [WorkBuddy Code (formerly CodeBuddy Code)](docs/behaviour/agents/codebuddy.md) | `codebuddy plugin marketplace add Winterrks/telepathy && codebuddy plugin install telepathy@telepathy` |
 
 You need Node.js 20 or newer. Each agent's page has its update command and its quirks.
 
@@ -154,7 +154,7 @@ connect a Grok Bot, and the bridge only talks to your own devices. [What leaves 
 | [OpenCode](docs/behaviour/agents/opencode.md) | wakes it up |
 | [Kilo Code](docs/behaviour/agents/kilo-code.md) | wakes it up |
 | [WorkBuddy](docs/behaviour/agents/workbuddy.md) | wakes a task up, or reaches it after its next tool call when it's busy |
-| [CodeBuddy Code](docs/behaviour/agents/codebuddy.md) | wakes it up, also in the middle of a turn |
+| [WorkBuddy Code (formerly CodeBuddy Code)](docs/behaviour/agents/codebuddy.md) | wakes it up, also in the middle of a turn |
 | [Grok](docs/behaviour/agents/grok.md) | wakes Grok Build up, or starts a Grok Bot routine run |
 | [Antigravity](docs/behaviour/agents/antigravity.md) | wakes the App up; the CLI sees it at its next turn |
 | [Copilot CLI](docs/behaviour/agents/copilot.md) | arrives at its next turn |

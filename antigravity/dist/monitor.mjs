@@ -86,7 +86,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 // src/core/version.ts
-var VERSION = true ? "0.16.5" : "0.0.0-dev";
+var VERSION = true ? "0.17.0" : "0.0.0-dev";
 
 // src/core/installs.ts
 var versionParts = (v) => v.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
@@ -180,11 +180,12 @@ var SPECS = {
     env: ["WORKBUDDY_STARTUP_PID"],
     nextTurnHook: true
   },
+  // Tencent's CLI. It was renamed from CodeBuddy Code in December 2026; its commands and folders kept the old name.
   codebuddy: {
     id: "codebuddy",
-    label: "CodeBuddy Code",
-    names: ["codebuddy", "cbc"],
-    script: /(^|[\s/])(codebuddy|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
+    label: "WorkBuddy Code (formerly CodeBuddy Code)",
+    names: ["codebuddy", "codebuddy-code", "cbc"],
+    script: /(^|[\s/])(codebuddy(-code)?|cbc)(\s|$)|\/codebuddy-code\/(bin|dist)\//,
     env: ["CODEBUDDY_PLUGIN_ROOT"],
     nextTurnHook: true
   },
