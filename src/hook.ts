@@ -33,14 +33,14 @@ import {
   sessionPeerId,
 } from './core/peers.ts';
 import { type Agent, findAgent, isStreamJsonClaude, parseAgent } from './core/proc.ts';
-import { statusFromHooks, writeStatus } from './core/status.ts';
+import { peerStatus, statusFromHooks, writeStatus } from './core/status.ts';
 import { scheduleAutoUpdate } from './auto-update.ts';
 import { argvFlag } from './core/argv.ts';
 import { harnessAgentType } from './agent/task.ts';
 import { agentAddress, findChild } from './agent/tools.ts';
 import { childAddress, findRemoteChild } from './agent/remote.ts';
 import { hostAlive, readState } from './agent/spec.ts';
-import { personIsWaiting, waiterOn, waitForMessage, workbuddyConfigDir } from './core/workbuddy.ts';
+import { noteNotWaiting, type NotWaiting, personIsWaiting, queueReadable, taskKind, waiterOn, waitForMessage, workbuddyConfigDir } from './core/workbuddy.ts';
 import { antigravitySurface, expandHomePath, type AntigravitySurface } from './core/antigravity.ts';
 
 /**
@@ -356,6 +356,10 @@ async function inbox(agent: Agent, agentPid: number, input: HookInput, event: st
     debugLog('hook', `${selfId} pid ${agentPid} is not the delivery owner`);
     return;
   }
+  // WorkBuddy still reports the tool call a stopped turn left behind. Every turn there starts with a prompt or with
+  // the Stop hook's answer, both of which mark the task busy, so a call from an idle one belongs to no turn.
+  const self = readPeer(selfId);
+  if (agent === 'workbuddy' && event === 'PostToolUse' && self && peerStatus(self)?.status === 'idle') return;
   // A prompt or a tool call means a turn is running; for Codex it also ends a permission prompt that was answered.
   if (statusFromHooks(agent) || agent === 'codex') writeStatus(selfId, 'busy');
   const overlap = touchedFilesNote(agent, agentPid, input);
@@ -393,7 +397,7 @@ async function inbox(agent: Agent, agentPid: number, input: HookInput, event: st
 /** Whether the turn ended on its own, rather than by an interrupt, an error or the agent shutting down. */
 function endedNormally(input: HookInput): boolean {
   if (typeof input.status === 'string' && input.status !== 'completed') return false; // Cursor
-  const reason = firstString(input, ['reason', 'stopReason', 'terminationReason']);
+  const reason = firstString(input, ['reason', 'stopReason', 'stop_reason', 'terminationReason']);
   return !reason || !/shutdown|closed|abort|interrupt|cancel|error/i.test(reason);
 }
 
@@ -433,13 +437,23 @@ async function workbuddyTurnEnd(selfId: string, agentPid: number, input: HookInp
   const { sessionId } = sessionOf('workbuddy', input);
   const configDir = workbuddyConfigDir();
   const idle = () => writeStatus(selfId, 'idle');
+  const rest = (why: NotWaiting) => {
+    noteNotWaiting(selfId, why);
+    idle();
+  };
+  // The stop button during a turn runs this hook too, with `stop_reason: cancelled`, and drops its answer.
+  if (!endedNormally(input)) return rest('stopped');
   const waiting = claimInbox(selfId);
   if (waiting.length) return reply(blockStop(formatForContext(waiting)));
-  if (!sessionId || !configDir || !waiterOn(sessionId)) return idle();
+  if (!sessionId || !configDir || !queueReadable(configDir)) return rest('unreadable');
+  if (!waiterOn(sessionId)) return rest('off');
+  const kind = taskKind(configDir, sessionId);
+  if (kind === 'work' || kind === 'scheduled') return rest(kind);
   if (personIsWaiting(configDir, sessionId)) return; // their queued message is the next turn, so it stays busy
   const transcript = firstString(input, ['transcript_path']);
   const end = await waitForMessage({ id: selfId, sessionId, agentPid, configDir, transcript, onIdle: idle });
   if (end.kind === 'messages' || end.kind === 'person') writeStatus(selfId, 'busy');
+  else if (end.kind !== 'replaced') noteNotWaiting(selfId, end.kind === 'off' ? 'off' : 'stopped');
   if (end.kind !== 'messages') return;
   debugLog('hook', `workbuddy turn end: delivered ${end.messages.map((m) => m.id).join(', ')}`);
   reply(blockStop(formatForContext(end.messages)));

@@ -630,7 +630,8 @@ export function isPeerAlive(peer: Peer | undefined, now = Date.now()): boolean {
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
     if (!isStillSameProcess(pid, started)) return false;
     // OpenCode and Kilo keep every session the service ever opened. A session counts only while it is in use.
-    // So does WorkBuddy, whose tasks all run in the app's one process.
+    // So does WorkBuddy, whose tasks all run in the app's one process. One that waits for a message is in use.
+    if (peer.agent === 'workbuddy' && peer.hasListener) return true;
     if (peer.agent === 'opencode' || peer.agent === 'kilo' || peer.agent === 'workbuddy') return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }

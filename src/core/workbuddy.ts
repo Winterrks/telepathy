@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,9 +39,11 @@ export function workbuddyConfigDir(env: NodeJS.ProcessEnv = process.env): string
  * `user-display/<task>.json`. It is the app's own file, not an interface: when it can't be read the way it is known,
  * the answer is yes, because waiting on would leave what they typed stuck.
  */
+export const queueReadable = (configDir: string): boolean => fs.existsSync(path.join(configDir, 'user-display'));
+
 export function personIsWaiting(configDir: string, sessionId: string): boolean {
   const dir = path.join(configDir, 'user-display');
-  if (!fs.existsSync(dir)) return true;
+  if (!queueReadable(configDir)) return true;
   let text: string;
   try {
     text = fs.readFileSync(path.join(dir, `${sessionId}.json`), 'utf8');
@@ -54,6 +57,43 @@ export function personIsWaiting(configDir: string, sessionId: string): boolean {
     return true;
   }
 }
+
+export type TaskKind = 'code' | 'work' | 'scheduled';
+
+/**
+ * What kind of task this is, from the app's own task list, because its hooks don't say. Only a Code task somebody opened
+ * waits: a scheduled run has to end to hand over its result, and Work mode is for documents, not for coding agents.
+ * Undefined when the list can't be read, which is treated as a Code task.
+ */
+export function taskKind(configDir: string, sessionId: string): TaskKind | undefined {
+  const db = path.join(configDir, 'workbuddy.db');
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId) || !fs.existsSync(db)) return undefined;
+  try {
+    const row = execFileSync(
+      'sqlite3',
+      ['-readonly', db, `select coalesce(is_background_automation, 0), addon_selection from sessions where id = '${sessionId}'`],
+      { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+    if (!row) return undefined;
+    if (row.startsWith('1|')) return 'scheduled';
+    return /"welcomeMode"\s*:\s*"work(ing)?"/.test(row) ? 'work' : 'code';
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why an idle task has nothing waiting in it, for whoever tries to reach it. */
+export type NotWaiting = 'off' | 'stopped' | 'work' | 'scheduled' | 'unreadable';
+const notWaitingFile = (id: string) => path.join(peerDir(id), 'not-waiting.json');
+export const noteNotWaiting = (id: string, why: NotWaiting): void => writeJsonAtomic(notWaitingFile(id), { why });
+
+const NOT_WAITING: Record<NotWaiting, string> = {
+  off: 'waiting for messages is turned off in that task (set_waiter)',
+  stopped: "its turn was stopped or its task closed, so nothing waits there until its user's next prompt",
+  work: 'it is a Work task, and only Code tasks wait for messages',
+  scheduled: 'it is a scheduled task, which ends when its run is done',
+  unreadable: "this WorkBuddy version keeps what its user types somewhere else, so telepathy doesn't wait there",
+};
 
 /** What is written to a file from now on, piece by piece. A file that is missing or was replaced reads as empty. */
 export function appendedText(file: string | undefined): () => string {
@@ -155,7 +195,6 @@ export function waitForMessage({ id, sessionId, agentPid, configDir, transcript,
 export function cannotWake(peer: Peer): string | undefined {
   if (peer.agent !== 'workbuddy' || peer.hasListener || fs.existsSync(path.join(peerDir(peer.id), 'hosted.json'))) return undefined;
   if (readJson<{ status?: string }>(path.join(peerDir(peer.id), 'status.json'))?.status !== 'idle') return undefined;
-  return waiterOn(peer.sessionId)
-    ? "its turn was stopped or its task closed, so nothing waits there until its user's next prompt"
-    : 'waiting for messages is turned off in that task (set_waiter)';
+  const why = waiterOn(peer.sessionId) ? readJson<{ why?: NotWaiting }>(notWaitingFile(peer.id))?.why : 'off';
+  return NOT_WAITING[why ?? 'stopped'] ?? NOT_WAITING.stopped;
 }

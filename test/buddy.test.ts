@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
@@ -126,6 +126,38 @@ describe('a WorkBuddy task', () => {
       assert.equal(sent.isError, true);
       assert.match(toolText(sent), /can't be woken: its turn was stopped/);
       assert.deepEqual(fs.existsSync(peer(TASK, 'inbox')) ? fs.readdirSync(peer(TASK, 'inbox')) : [], []);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('a turn stopped while it works does not wait, and its last tool call does not make it busy again', async () => {
+    const stopped = spawn(process.execPath, [path.join(DIST, 'hook.mjs'), '--agent', 'workbuddy', 'turn-end'], {
+      env: { ...sb.env, TELEPATHY_AGENT_PID: String(app.pid) },
+    });
+    stopped.stdin.end(JSON.stringify({ ...input(TASK), stop_reason: 'cancelled' }));
+    await new Promise((resolve) => stopped.on('close', resolve));
+    assert.equal(waits(TASK), false);
+    runHook(sb, 'workbuddy', app.pid, 'inbox', { ...input(TASK), tool_name: 'Bash' }, 'PostToolUse');
+    assert.equal(JSON.parse(fs.readFileSync(peer(TASK, 'status.json'), 'utf8')).status, 'idle');
+  });
+
+  test('only a Code task waits: Work and scheduled ones end their turns', { skip: spawnSync('sqlite3', ['-version']).status !== 0 }, async () => {
+    const db = path.join(config, 'workbuddy.db');
+    const sql = (text: string) => assert.equal(spawnSync('sqlite3', [db, text]).status, 0);
+    sql('create table sessions (id text, is_background_automation integer, addon_selection text)');
+    sql(`insert into sessions values ('${TASK}', null, '{"version":1,"welcomeMode":"working"}')`);
+    sql(`insert into sessions values ('${OTHER}', 1, '{"version":1,"welcomeMode":"coding"}')`);
+    assert.equal(await turnEnd(TASK).done, '');
+    assert.equal(await turnEnd(OTHER).done, '');
+    const client = await serverFor();
+    try {
+      const sent = await call(client, OTHER, 'send_message', { to: `workbuddy-${TASK}`, message: 'Hello?' });
+      assert.match(toolText(sent), /it is a Work task/);
+      sql(`update sessions set addon_selection = '{"version":1,"welcomeMode":"coding"}' where id = '${TASK}'`);
+      const hook = await waiting(TASK);
+      hook.child.kill('SIGTERM');
+      assert.equal(await hook.done, '');
     } finally {
       await client.close();
     }

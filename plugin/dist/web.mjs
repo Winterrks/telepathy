@@ -1145,6 +1145,7 @@ function isPeerAlive(peer, now = Date.now()) {
     if (pid <= 1) return false;
     const started = owner?.procStart ?? readSession(peer.id)?.procStart;
     if (!isStillSameProcess(pid, started)) return false;
+    if (peer.agent === "workbuddy" && peer.hasListener) return true;
     if (peer.agent === "opencode" || peer.agent === "kilo" || peer.agent === "workbuddy") return now - lastActivity(peer.id) < SERVICE_SESSION_ACTIVE_MS;
     return true;
   }
@@ -3013,10 +3014,19 @@ import fs15 from "node:fs";
 import path15 from "node:path";
 var offFile = (sessionId) => path15.join(stateDir(), "waiter-off", `${sessionToken(sessionId) ?? "none"}.json`);
 var waiterOn = (sessionId) => !!sessionId && !fs15.existsSync(offFile(sessionId));
+var notWaitingFile = (id) => path15.join(peerDir(id), "not-waiting.json");
+var NOT_WAITING = {
+  off: "waiting for messages is turned off in that task (set_waiter)",
+  stopped: "its turn was stopped or its task closed, so nothing waits there until its user's next prompt",
+  work: "it is a Work task, and only Code tasks wait for messages",
+  scheduled: "it is a scheduled task, which ends when its run is done",
+  unreadable: "this WorkBuddy version keeps what its user types somewhere else, so telepathy doesn't wait there"
+};
 function cannotWake(peer) {
   if (peer.agent !== "workbuddy" || peer.hasListener || fs15.existsSync(path15.join(peerDir(peer.id), "hosted.json"))) return void 0;
   if (readJson(path15.join(peerDir(peer.id), "status.json"))?.status !== "idle") return void 0;
-  return waiterOn(peer.sessionId) ? "its turn was stopped or its task closed, so nothing waits there until its user's next prompt" : "waiting for messages is turned off in that task (set_waiter)";
+  const why = waiterOn(peer.sessionId) ? readJson(notWaitingFile(peer.id))?.why : "off";
+  return NOT_WAITING[why ?? "stopped"] ?? NOT_WAITING.stopped;
 }
 
 // src/core/status.ts
