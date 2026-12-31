@@ -257,6 +257,19 @@ describe('the MOSS plugin', () => {
     assert.match(codex.got[1], /to: "moss:mochi"/);
   });
 
+  test('a send the other agent does not see in time is refused inside the time it was given, and taken back', async () => {
+    const fake = moss();
+    await started(fake);
+    const deaf = registerHostedPeer('grok', '/tmp/elsewhere', 'deaf'); // it runs and takes nothing in
+    endings.push(() => clearHosted(deaf.peerId));
+    const from = Date.now();
+    const ran = await fake.api().outside.run('telepathy', ['moss', 'send', '--as', 'moss-b_mochi', '--to', deaf.address, '--until', String(from + 5000)], { input: 'hello' });
+    assert.equal(ran.code, 1);
+    assert.match((JSON.parse(ran.stdout) as { error: string }).error, /^Message failed: grok:deaf/);
+    assert.ok(Date.now() - from < 6500, `${Date.now() - from} ms`);
+    assert.deepEqual(fs.readdirSync(inboxDir(deaf.peerId)), []);
+  });
+
   test('a message that reaches nobody is refused with why, also when the telepathy command is missing or too old', async () => {
     const fake = moss();
     const host = await started(fake);

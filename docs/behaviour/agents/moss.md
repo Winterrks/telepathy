@@ -5,7 +5,8 @@ other. A message from another agent starts a turn in a bot or session that is id
 
 ## Install
 
-It needs a MOSS whose plugin API is 1.1.0 or newer, and the `telepathy` command on the same device:
+It needs a MOSS whose plugin API is 1.1.0 or newer, and on the same device a `telepathy` command newer than 0.17.2, which
+doesn't know MOSS yet. Without it messages still come in, but nobody can be listed or written to:
 
 ```sh
 npm install -g telepathy-cli@latest
@@ -39,7 +40,7 @@ The name belongs to the session, not to a process, so it is the same after MOSS 
 attached to another device. The plugin runs on the bot's or session's own device and only names what lives there, so
 nothing gets a second name elsewhere.
 
-Bots are always listed. A session is listed while it is in use: one that ended, was archived, or was idle for 12 hours
+Bots are always listed. A session, a chat or an agent a bot started is listed while it is in use: one that ended, was archived, or was idle for 12 hours
 isn't.
 
 ## Writing to other agents
