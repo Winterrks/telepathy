@@ -12,8 +12,8 @@ The technical side of telepathy, one topic per page. The [project README](../../
   install, update and quirks: [Claude Code](agents/claude-code.md), [Codex](agents/codex.md),
   [OpenCode](agents/opencode.md), [Kilo Code](agents/kilo-code.md), [GitHub Copilot CLI](agents/copilot.md),
   [Qwen Code](agents/qwen-code.md), [Grok](agents/grok.md), [Devin CLI](agents/devin.md),
-  [Antigravity](agents/antigravity.md), [Cursor](agents/cursor.md), [Kimi Code](agents/kimi-code.md), [WorkBuddy](agents/workbuddy.md) and
-  [WorkBuddy Code (formerly CodeBuddy Code)](agents/codebuddy.md).
+  [Antigravity](agents/antigravity.md), [Cursor](agents/cursor.md), [Kimi Code](agents/kimi-code.md), [WorkBuddy](agents/workbuddy.md),
+  [WorkBuddy Code (formerly CodeBuddy Code)](agents/codebuddy.md) and [MOSS](agents/moss.md).
 - [Session history](history.md) covers native grouping, transcripts and the 30-day retention check.
 - [Session dashboard and CLI](console.md) covers opening, messaging and configuring Telepathy's ACP sessions.
 - [The telepathy command](telepathy-command.md): `setup`, `update`, `run`, hosted and headless sessions,

@@ -87,7 +87,9 @@ var AGENT_IDS = [
   "pi",
   // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
   "workbuddy",
-  "codebuddy"
+  "codebuddy",
+  // MOSS's bots and sessions: registered by telepathy's MOSS plugin (src/moss/), never found by process.
+  "moss"
 ];
 var SPECS = {
   // Its plugin monitor wakes interactive CLI sessions; the hooks cover sessions without one (the Claude app's Code
@@ -152,6 +154,8 @@ var SPECS = {
     env: ["CODEBUDDY_PLUGIN_ROOT"],
     nextTurnHook: true
   },
+  // No process, no variables: one engine runs every bot and session, and the plugin's host half registers them.
+  moss: { id: "moss", label: "MOSS" },
   pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
 };
 var agentSpec = (agent) => SPECS[agent];

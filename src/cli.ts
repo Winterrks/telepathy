@@ -103,6 +103,10 @@ async function main(argv: string[]): Promise<number> {
     const { grokbotCommand } = await import('./grokbot/cli.ts');
     return grokbotCommand(rest);
   }
+  if (cmd === 'moss') {
+    const { mossCommand } = await import('./moss/cli.ts');
+    return mossCommand(rest);
+  }
   if (cmd === 'agent-host') {
     const { runAgent } = await import('./agent/host.ts');
     return runAgent(rest[0] ?? '');

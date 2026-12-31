@@ -5,6 +5,7 @@ import path from 'node:path';
 import { AGENT_ALTERNATION, type Agent, agentLabel } from './agents.ts';
 import { configuredEnv, ensureDir, inboxDir, peerDir, peersDir, readJson, stateDir, writeJsonAtomic } from './paths.ts';
 import { VERSION } from './version.ts';
+import { mossRecord } from './moss.ts';
 import { type CodexTuiProc, codexTuiLaunch, codexTuiProcesses, isCodexExecCommand, processCwd } from './codex-launch.ts';
 import { codexThreadLoaded } from './codex-threads.ts';
 import { commandLine, descendantPids, isStillSameProcess, procStart } from './proc.ts';
@@ -616,6 +617,8 @@ function codexExecAlive(peer: Peer): boolean {
 export function isPeerAlive(peer: Peer | undefined, now = Date.now()): boolean {
   if (!peer) return false;
   if (hostedSupervisorAlive(peer)) return true;
+  // MOSS's engine runs all its sessions. Its plugin takes `hosted.json` away from one that ended, while its own process goes on.
+  if (peer.agent === 'moss') return false;
   if (isThreadKeyed(peer)) {
     const loaded = codexThreadLoaded(peer.codexHome ?? defaultCodexHome(), peer.sessionId as string);
     // A lock the daemon holds is the usual signal. `codex resume <id>` is already that thread while the lock
@@ -663,6 +666,7 @@ export function readPeer(id: string): Peer | undefined {
   const aliases = [
     cwd ? slugify(path.basename(cwd)) : '',
     agent === 'codex' ? slugify(codexThreadName(codexHome, session?.sessionId) ?? '') : '',
+    agent === 'moss' ? slugify(mossRecord(id)?.title ?? '') : '',
     stable ? slugify(generated) : '',
   ];
   return {

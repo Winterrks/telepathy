@@ -210,7 +210,7 @@ export async function sendMessageTool(self: Peer, to: string, message: string): 
   return result.ok ? { text: `${note}${result.status}` } : { text: `${note}${result.error}`, isError: true };
 }
 
-const render = (title: string, messages: Message[]) => [title, ...messages.map(formatForReading)].join('\n\n');
+const render = (title: string, messages: Message[]) => [title, ...messages.map((msg) => formatForReading(msg))].join('\n\n');
 
 const stored = (msg: Message): StoredMessage => ({ id: msg.id, from: msg.from.address, sentAt: msg.sentAt, body: msg.body });
 

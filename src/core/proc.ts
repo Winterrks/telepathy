@@ -77,6 +77,11 @@ export function isAlive(pid: number): boolean {
 /** This process's own start time doesn't change, and its records are rewritten every second. */
 let ownStart: string | undefined;
 
+/** This process's start time, for one whose sandbox keeps it from running `ps` (MOSS's plugin host): a program outside told it. */
+export function noteOwnStart(start: string): void {
+  ownStart = start;
+}
+
 export function procStart(pid: number): string | undefined {
   if (pid === process.pid) return (ownStart ??= processTable().get(pid)?.start);
   return processTable().get(pid)?.start;

@@ -22,6 +22,8 @@ export const AGENT_IDS = [
   // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
   'workbuddy',
   'codebuddy',
+  // MOSS's bots and sessions: registered by telepathy's MOSS plugin (src/moss/), never found by process.
+  'moss',
 ] as const;
 
 export type Agent = (typeof AGENT_IDS)[number];
@@ -111,6 +113,8 @@ const SPECS: Record<Agent, AgentSpec> = {
     env: ['CODEBUDDY_PLUGIN_ROOT'],
     nextTurnHook: true,
   },
+  // No process, no variables: one engine runs every bot and session, and the plugin's host half registers them.
+  moss: { id: 'moss', label: 'MOSS' },
   pi: { id: 'pi', label: 'Pi', names: ['pi'], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ },
 };
 

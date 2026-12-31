@@ -53,6 +53,23 @@ await build({
   logLevel: 'warning',
 });
 
+// The MOSS plugin: MOSS runs both under its own Bun, from a folder it installs alone.
+fs.rmSync(path.join(root, 'moss', 'dist'), { recursive: true, force: true });
+await build({
+  entryPoints: { host: path.join(root, 'src', 'moss', 'host.ts'), server: path.join(root, 'src', 'moss', 'server.ts') },
+  outdir: path.join(root, 'moss', 'dist'),
+  outExtension: { '.js': '.mjs' },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+  legalComments: 'linked',
+  define,
+  alias: { '@modelcontextprotocol/server/_shims': path.join(root, 'src', 'sdk-shims.ts') },
+  banner: { js: "import { createRequire as __umCreateRequire } from 'node:module'; const require = __umCreateRequire(import.meta.url);" },
+  logLevel: 'warning',
+});
+
 // Every manifest that carries a version, relative to the repo root. Agents that cache installed plugins
 // by version (Codex, for one) would otherwise keep serving a stale copy.
 const MANIFESTS = [
@@ -65,6 +82,7 @@ const MANIFESTS = [
   'plugin/.codebuddy-plugin/plugin.json',
   'qwen-extension.json',
   '.kimi-plugin/plugin.json',
+  'moss/moss.json',
 ];
 
 const { guideText } = await import('../src/core/guide.ts');
@@ -97,6 +115,7 @@ fs.rmSync(path.join(root, 'antigravity/dist/opencode.mjs'), { force: true });
 copyDir('plugin/skills', 'antigravity/skills');
 copyDir('plugin/skills', 'skills');
 copyDir('assets', 'plugin/assets');
+copyDir('assets', 'moss/assets');
 
 const cliDir = path.join(root, 'cli');
 fs.rmSync(path.join(cliDir, 'dist'), { recursive: true, force: true });

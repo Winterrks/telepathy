@@ -326,11 +326,11 @@ export function formatMonitorLine(msg: Message, inlineLimit = 4000): string {
 }
 
 /** Full rendering for the read_messages tool. */
-export function formatForReading(msg: Message): string {
+export function formatForReading(msg: Message, reply = `reply with send_message to: "${escapeTelepathyTags(msg.from.address)}"`): string {
   return [
     openTag(msg, { 'sent-at': msg.sentAt }),
     messageMarker(msg.id),
-    `(from ${describeSender(msg.from)}; reply with send_message to: "${escapeTelepathyTags(msg.from.address)}")`,
+    `(from ${describeSender(msg.from)}; ${reply})`,
     escapeTelepathyTags(msg.body),
     closeTag,
   ].join('\n');

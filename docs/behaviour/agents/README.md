@@ -49,6 +49,7 @@ sessions that were already open.
 | **[Kimi Code](kimi-code.md)** | Next turn (hooks) | Registers, hooks and tools ✅; no model run yet |
 | **[WorkBuddy](workbuddy.md)** | Wakes an idle task (its Stop hook waits); mid-turn, after its next tool call | ✅ international app, Code mode |
 | **[WorkBuddy Code (formerly CodeBuddy Code)](codebuddy.md)** | Wakes an idle session and mid-turn (MCP channel) | Headless with a stand-in model |
+| **[MOSS](moss.md)** | Wakes an idle bot or session, and joins a running turn (its plugin hands messages in) | MOSS's own plugin code with stand-in sessions; not in a running MOSS yet |
 
 - **Wakes an idle session:** the message starts a turn by itself, even while nobody is typing.
 - **Next turn:** the message reaches the model with the next prompt or after the next tool call, and if one arrives
@@ -81,6 +82,7 @@ Each agent installs telepathy its own way. If you use several agents, install it
 - [Kimi Code](kimi-code.md)
 - [WorkBuddy](workbuddy.md)
 - [WorkBuddy Code (formerly CodeBuddy Code)](codebuddy.md)
+- [MOSS](moss.md)
 
 To update every agent's copy at once, see [Updating every agent](../telepathy-command.md#updating-every-agent).
 

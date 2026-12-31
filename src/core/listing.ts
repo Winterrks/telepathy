@@ -45,6 +45,10 @@ function launchHint(peer: Peer): string | undefined {
 export function deliveryHint(peer: Peer): string | undefined {
   const launch = launchHint(peer);
   if (launch) return launch;
+  if (peer.agent === 'moss') {
+    const asleep = cannotWake(peer);
+    return asleep ? `can't be woken: ${asleep}` : undefined;
+  }
   // Plain Copilot receives through its hooks at the next turn, including before sessionStart.
   // `telepathy run` pumps this session, so the next-turn line would be wrong there.
   if (peer.agent === 'copilot') {

@@ -30,9 +30,9 @@ interface StatusRecord {
 
 /**
  * Agents whose status comes from their own records or in-process events rather than from telepathy's hooks:
- * Claude Code's session file, Codex's rollout log (plus a hook for permission prompts), the OpenCode plugin.
+ * Claude Code's session file, Codex's rollout log (plus a hook for permission prompts), the OpenCode plugin, MOSS.
  */
-const OWN_SOURCE: readonly Agent[] = ['claude', 'codex', 'opencode', 'kilo'];
+const OWN_SOURCE: readonly Agent[] = ['claude', 'codex', 'opencode', 'kilo', 'moss'];
 
 /** Whether telepathy's hooks keep this agent's busy/idle status, because nothing better reports it. */
 export const statusFromHooks = (agent: Agent) => !OWN_SOURCE.includes(agent);

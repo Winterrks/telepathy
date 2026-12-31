@@ -1,0 +1,60 @@
+{
+  "manifest": 1,
+  "id": "telepathy",
+  "name": "Telepathy",
+  "description": "Your bots and sessions and your other coding agents (Claude Code, Codex, OpenCode and more) write to each other, on this device and across your devices.",
+  "version": "0.17.2",
+  "license": "MIT",
+  "icon": "assets/logo.svg",
+  "engines": {
+    "moss": "^1.1.0"
+  },
+  "place": "home",
+  "capabilities": [
+    "conversation.post",
+    "bots.read",
+    "sessions.read"
+  ],
+  "host": {
+    "entry": "dist/host.mjs",
+    "process": "own",
+    "start": "each",
+    "outside": {
+      "programs": [
+        "telepathy"
+      ],
+      "write": [
+        "~/.telepathy"
+      ]
+    }
+  },
+  "contributes": {
+    "mcpServers": {
+      "messages": {
+        "type": "stdio",
+        "command": "bun",
+        "args": [
+          "${plugin}/dist/server.mjs"
+        ],
+        "process": "session",
+        "outside": {
+          "write": [
+            "~/.telepathy"
+          ]
+        },
+        "tools": {
+          "*": "on-demand"
+        },
+        "readOnly": [
+          "read_messages"
+        ]
+      }
+    },
+    "session.contacts": [
+      {
+        "id": "agents",
+        "handler": "contacts"
+      }
+    ]
+  }
+}

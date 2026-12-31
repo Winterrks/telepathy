@@ -716,7 +716,9 @@ var init_agents = __esm({
       "pi",
       // WorkBuddy first: its tasks also carry CodeBuddy's variables, because it runs CodeBuddy's engine.
       "workbuddy",
-      "codebuddy"
+      "codebuddy",
+      // MOSS's bots and sessions: registered by telepathy's MOSS plugin (src/moss/), never found by process.
+      "moss"
     ];
     SPECS = {
       // Its plugin monitor wakes interactive CLI sessions; the hooks cover sessions without one (the Claude app's Code
@@ -781,6 +783,8 @@ var init_agents = __esm({
         env: ["CODEBUDDY_PLUGIN_ROOT"],
         nextTurnHook: true
       },
+      // No process, no variables: one engine runs every bot and session, and the plugin's host half registers them.
+      moss: { id: "moss", label: "MOSS" },
       pi: { id: "pi", label: "Pi", names: ["pi"], script: /(^|[\s/])pi(\s|$)|pi-coding-agent\/dist\/cli\.js/ }
     };
     agentSpec = (agent) => SPECS[agent];
@@ -802,6 +806,19 @@ var init_agents = __esm({
       "CODEBUDDY_PROJECT_DIR",
       ...AGENT_IDS.flatMap((agent) => agentSpec(agent).env ?? [])
     ];
+  }
+});
+
+// src/core/moss.ts
+import path7 from "node:path";
+var mossRecordFile, mossRecord;
+var init_moss = __esm({
+  "src/core/moss.ts"() {
+    "use strict";
+    init_define_TELEPATHY_WEB();
+    init_paths();
+    mossRecordFile = (id) => path7.join(peerDir(id), "moss.json");
+    mossRecord = (id) => readJson(mossRecordFile(id));
   }
 });
 
@@ -1219,7 +1236,7 @@ var init_codex_launch = __esm({
 // src/core/codex-threads.ts
 import { execFileSync as execFileSync3 } from "node:child_process";
 import fs7 from "node:fs";
-import path7 from "node:path";
+import path8 from "node:path";
 function heldLocks(dir, maxAgeMs = 1e3) {
   let files2;
   try {
@@ -1244,7 +1261,7 @@ ${files2.sort().join("\n")}`;
         out = e.stdout ?? "";
       }
       held = new Set(
-        out.split("\n").filter((l) => l.startsWith("n")).map((l) => path7.basename(l.slice(1)).replace(/\.lock$/, ""))
+        out.split("\n").filter((l) => l.startsWith("n")).map((l) => path8.basename(l.slice(1)).replace(/\.lock$/, ""))
       );
     }
   } catch {
@@ -1256,7 +1273,7 @@ ${files2.sort().join("\n")}`;
 function codexThreadLoaded(codexHome, threadId) {
   const dir = locksDir(codexHome);
   if (!fs7.existsSync(dir)) return void 0;
-  if (!fs7.existsSync(path7.join(dir, `${threadId}.lock`))) return false;
+  if (!fs7.existsSync(path8.join(dir, `${threadId}.lock`))) return false;
   return heldLocks(dir)?.has(threadId) ?? true;
 }
 var locksDir, cache2;
@@ -1264,7 +1281,7 @@ var init_codex_threads = __esm({
   "src/core/codex-threads.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    locksDir = (codexHome) => path7.join(codexHome, "thread-writer-locks");
+    locksDir = (codexHome) => path8.join(codexHome, "thread-writer-locks");
   }
 });
 
@@ -1272,7 +1289,7 @@ var init_codex_threads = __esm({
 import { createHash } from "node:crypto";
 import fs8 from "node:fs";
 import os4 from "node:os";
-import path8 from "node:path";
+import path9 from "node:path";
 function sessionToken(sessionId) {
   const trimmed = sessionId?.trim();
   if (!trimmed || trimmed.length > 180) return void 0;
@@ -1323,15 +1340,15 @@ function rememberedName(agent, sessionId) {
   return readJson(rememberedFile(agent, sessionId))?.name;
 }
 function markToolHook(id) {
-  const file = path8.join(peerDir(id), "tool-hook.json");
+  const file = path9.join(peerDir(id), "tool-hook.json");
   if (!fs8.existsSync(file)) writeJsonAtomic(file, { at: (/* @__PURE__ */ new Date()).toISOString() });
 }
 function copilotEventsFile(sessionId, env = process.env) {
-  const home2 = configuredEnv("COPILOT_HOME", env) || path8.join(os4.homedir(), ".copilot");
-  return path8.join(home2, "session-state", sessionId, "events.jsonl");
+  const home2 = configuredEnv("COPILOT_HOME", env) || path9.join(os4.homedir(), ".copilot");
+  return path9.join(home2, "session-state", sessionId, "events.jsonl");
 }
 function registerSession(agent, pid, fields2, id = sessionPeerId(agent, pid, fields2.sessionId)) {
-  const file = path8.join(peerDir(id), "session.json");
+  const file = path9.join(peerDir(id), "session.json");
   const previous = readJson(file);
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const owner = fields2.sessionId ? claimSessionOwner(id, pid) : true;
@@ -1363,7 +1380,7 @@ function registerSession(agent, pid, fields2, id = sessionPeerId(agent, pid, fie
 function notePeerExit(id, at = (/* @__PURE__ */ new Date()).toISOString()) {
   const session = readSession(id);
   if (!session || session.exitedAt) return;
-  writeJsonAtomic(path8.join(peerDir(id), "session.json"), { ...session, exitedAt: at });
+  writeJsonAtomic(path9.join(peerDir(id), "session.json"), { ...session, exitedAt: at });
 }
 function dropInboxAfter(id, exitedAt) {
   const cutoff = Date.parse(exitedAt);
@@ -1375,11 +1392,11 @@ function dropInboxAfter(id, exitedAt) {
     return;
   }
   for (const file of files2) {
-    const msg = readJson(path8.join(inboxDir(id), file));
+    const msg = readJson(path9.join(inboxDir(id), file));
     const sent = Date.parse(msg?.sentAt ?? "");
     if (Number.isNaN(sent) || sent <= cutoff) continue;
     try {
-      fs8.rmSync(path8.join(inboxDir(id), file), { force: true });
+      fs8.rmSync(path9.join(inboxDir(id), file), { force: true });
     } catch {
     }
   }
@@ -1394,13 +1411,13 @@ function moveInbox(fromId, toId) {
   }
   for (const file of files2) {
     try {
-      fs8.renameSync(path8.join(inboxDir(fromId), file), path8.join(ensureDir(inboxDir(toId)), file));
+      fs8.renameSync(path9.join(inboxDir(fromId), file), path9.join(ensureDir(inboxDir(toId)), file));
     } catch {
     }
   }
 }
 function lastActivity(id) {
-  const times = [readSession(id)?.updatedAt, readJson(path8.join(peerDir(id), "status.json"))?.at];
+  const times = [readSession(id)?.updatedAt, readJson(path9.join(peerDir(id), "status.json"))?.at];
   return Math.max(...times.map((t) => Date.parse(t ?? "")).filter((t) => !Number.isNaN(t)), 0);
 }
 function keepsSession(peer, now = Date.now()) {
@@ -1408,7 +1425,7 @@ function keepsSession(peer, now = Date.now()) {
 }
 function holdsUnread(id, now = Date.now()) {
   try {
-    return fs8.readdirSync(inboxDir(id)).some((f) => now - fs8.statSync(path8.join(inboxDir(id), f)).mtimeMs < HOLD_MS);
+    return fs8.readdirSync(inboxDir(id)).some((f) => now - fs8.statSync(path9.join(inboxDir(id), f)).mtimeMs < HOLD_MS);
   } catch {
     return false;
   }
@@ -1422,7 +1439,7 @@ function adoptHeldMessages(agent, selfId, sessionId) {
   }
   for (const name of names) {
     if (name === selfId || !name.startsWith(`${agent}-`)) continue;
-    const old = readJson(path8.join(peerDir(name), "session.json"));
+    const old = readJson(path9.join(peerDir(name), "session.json"));
     if (old?.agent !== agent || old.sessionId !== sessionId || isPeerAlive(readPeer(name))) continue;
     let files2 = [];
     try {
@@ -1431,7 +1448,7 @@ function adoptHeldMessages(agent, selfId, sessionId) {
     }
     for (const file of files2) {
       try {
-        fs8.renameSync(path8.join(inboxDir(name), file), path8.join(ensureDir(inboxDir(selfId)), file));
+        fs8.renameSync(path9.join(inboxDir(name), file), path9.join(ensureDir(inboxDir(selfId)), file));
       } catch {
       }
     }
@@ -1440,13 +1457,13 @@ function adoptHeldMessages(agent, selfId, sessionId) {
 }
 function registerListener(agent, pid, id = peerId(agent, pid)) {
   const record2 = { pid: process.pid, procStart: procStart(process.pid), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
-  writeJsonAtomic(path8.join(peerDir(id), "listener.json"), record2);
+  writeJsonAtomic(path9.join(peerDir(id), "listener.json"), record2);
 }
 function listenerPid(id) {
-  return readJson(path8.join(peerDir(id), "listener.json"))?.pid;
+  return readJson(path9.join(peerDir(id), "listener.json"))?.pid;
 }
 function clearListener(id) {
-  const file = path8.join(peerDir(id), "listener.json");
+  const file = path9.join(peerDir(id), "listener.json");
   try {
     if (readJson(file)?.pid === process.pid) fs8.rmSync(file, { force: true });
   } catch {
@@ -1460,11 +1477,11 @@ function configuredStableName(explicit) {
 function registerStableName(agent, id, explicit) {
   const name = configuredStableName(explicit);
   if (!name) {
-    const file = path8.join(peerDir(id), "identity.json");
+    const file = path9.join(peerDir(id), "identity.json");
     if (readJson(file)?.name === "mcp") fs8.rmSync(file, { force: true });
     return;
   }
-  writeJsonAtomic(path8.join(peerDir(id), "identity.json"), { name, pid: process.pid, at: (/* @__PURE__ */ new Date()).toISOString() });
+  writeJsonAtomic(path9.join(peerDir(id), "identity.json"), { name, pid: process.pid, at: (/* @__PURE__ */ new Date()).toISOString() });
   adoptStableInbox(agent, id, name);
 }
 function adoptStableInbox(agent, selfId, stableName) {
@@ -1476,7 +1493,7 @@ function adoptStableInbox(agent, selfId, stableName) {
   }
   for (const name of names) {
     if (name === selfId || !name.startsWith(`${agent}-`)) continue;
-    const ident = readJson(path8.join(peerDir(name), "identity.json"));
+    const ident = readJson(path9.join(peerDir(name), "identity.json"));
     if (ident?.name !== stableName || isPeerAlive(readPeer(name))) continue;
     let files2 = [];
     try {
@@ -1486,27 +1503,27 @@ function adoptStableInbox(agent, selfId, stableName) {
     }
     for (const file of files2) {
       try {
-        fs8.renameSync(path8.join(inboxDir(name), file), path8.join(ensureDir(inboxDir(selfId)), file));
+        fs8.renameSync(path9.join(inboxDir(name), file), path9.join(ensureDir(inboxDir(selfId)), file));
       } catch {
       }
     }
   }
 }
 function readSession(id) {
-  return readJson(path8.join(peerDir(id), "session.json"));
+  return readJson(path9.join(peerDir(id), "session.json"));
 }
 function slugify(value) {
   return value.normalize("NFKD").replace(new RegExp("(\\p{Script=Latin})\\p{M}+", "gu"), "$1").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 40).replace(/[-.]+$/g, "");
 }
 function claudeSessionName(pid) {
-  const record2 = readJson(path8.join(claudeConfigDir(), "sessions", `${pid}.json`));
+  const record2 = readJson(path9.join(claudeConfigDir(), "sessions", `${pid}.json`));
   return typeof record2?.name === "string" && record2.name ? record2.name : void 0;
 }
 function codexThreadName(codexHome, sessionId) {
   if (!sessionId) return void 0;
   let text;
   try {
-    text = fs8.readFileSync(path8.join(codexHome, "session_index.jsonl"), "utf8");
+    text = fs8.readFileSync(path9.join(codexHome, "session_index.jsonl"), "utf8");
   } catch {
     return void 0;
   }
@@ -1522,13 +1539,13 @@ function codexThreadName(codexHome, sessionId) {
   return name;
 }
 function displayName(agent, pid, key, cwd) {
-  const folder2 = cwd ? slugify(path8.basename(cwd)) : "";
+  const folder2 = cwd ? slugify(path9.basename(cwd)) : "";
   if (agent === "claude") return claudeSessionName(pid) || folder2 || `session-${pid}`;
   const k = /^\d+$/.test(key) ? Number(key) : key;
   return folder2 ? `${folder2}-${nameSuffix(agent, k)}` : `session-${key}`;
 }
 function hostedSupervisorAlive(peer) {
-  const rec = readJson(path8.join(peerDir(peer.id), "hosted.json"));
+  const rec = readJson(path9.join(peerDir(peer.id), "hosted.json"));
   return !!rec && typeof rec.pid === "number" && isStillSameProcess(rec.pid, rec.procStart);
 }
 function codexExecAlive(peer) {
@@ -1544,6 +1561,7 @@ function codexExecAlive(peer) {
 function isPeerAlive(peer, now = Date.now()) {
   if (!peer) return false;
   if (hostedSupervisorAlive(peer)) return true;
+  if (peer.agent === "moss") return false;
   if (isThreadKeyed(peer)) {
     const loaded = codexThreadLoaded(peer.codexHome ?? defaultCodexHome(), peer.sessionId);
     if (loaded === true) return true;
@@ -1567,21 +1585,22 @@ function readPeer(id) {
   if (!m) return void 0;
   const agent = m[1];
   const dir = peerDir(id);
-  const session = readJson(path8.join(dir, "session.json"));
-  const presence = readJson(path8.join(dir, "presence.json"));
-  const listener = readJson(path8.join(dir, "listener.json"));
+  const session = readJson(path9.join(dir, "session.json"));
+  const presence = readJson(path9.join(dir, "presence.json"));
+  const listener = readJson(path9.join(dir, "listener.json"));
   if (!session && !presence) return void 0;
   const pid = session?.pid ?? presence?.pid ?? Number(m[2]);
   const cwd = session?.cwd || presence?.cwd;
   const codexHome = session?.codexHome || presence?.codexHome || defaultCodexHome();
   const generated = displayName(agent, pid, m[2], cwd);
-  const identity = readJson(path8.join(dir, "identity.json"));
+  const identity = readJson(path9.join(dir, "identity.json"));
   const stable = identity?.name && slugify(identity.name) === identity.name ? identity.name : void 0;
   const name = stable || rememberedName(agent, session?.sessionId) || generated;
   const sessionKeyed = !!session?.sessionId && m[2] === sessionToken(session.sessionId);
   const aliases = [
-    cwd ? slugify(path8.basename(cwd)) : "",
+    cwd ? slugify(path9.basename(cwd)) : "",
     agent === "codex" ? slugify(codexThreadName(codexHome, session?.sessionId) ?? "") : "",
+    agent === "moss" ? slugify(mossRecord(id)?.title ?? "") : "",
     stable ? slugify(generated) : ""
   ];
   return {
@@ -1603,7 +1622,7 @@ function readPeer(id) {
     hasServer: !!presence && isStillSameProcess(presence.serverPid, void 0),
     version: presence?.version,
     hookRan: session?.source === "hook",
-    toolHookRan: fs8.existsSync(path8.join(dir, "tool-hook.json")),
+    toolHookRan: fs8.existsSync(path9.join(dir, "tool-hook.json")),
     aliases: [...new Set(aliases)].filter((a) => a && a !== slugify(name))
   };
 }
@@ -1633,7 +1652,7 @@ function listPeers() {
   const ids = new Set(peers.map((p) => p.id));
   return peers.filter((p) => {
     if (p.agent === "codex" && !isThreadKeyed(p) && !!p.sessionId && threads.has(p.sessionId)) return false;
-    const link = readJson(path8.join(peerDir(p.id), "link.json"));
+    const link = readJson(path9.join(peerDir(p.id), "link.json"));
     if (typeof link?.id === "string" && link.id !== p.id && ids.has(link.id)) return false;
     return p.agent !== "codex" || isThreadKeyed(p) || !!p.sessionId && !threads.has(p.sessionId) || isLaunchedCodexTui(p);
   });
@@ -1699,7 +1718,7 @@ function linkCodexWrappers(proc, id) {
   for (const wrapperPid of proc.wrapperPids ?? []) {
     const wrapperId = peerId("codex", wrapperPid);
     if (wrapperId === id) continue;
-    if (!fs8.existsSync(path8.join(peerDir(wrapperId), "session.json"))) continue;
+    if (!fs8.existsSync(path9.join(peerDir(wrapperId), "session.json"))) continue;
     writeJsonAtomic(linkFile("codex", wrapperPid), { id });
   }
 }
@@ -1780,20 +1799,21 @@ var init_peers = __esm({
     init_agents();
     init_paths();
     init_version();
+    init_moss();
     init_codex_launch();
     init_codex_threads();
     init_proc();
     peerId = (agent, key) => `${agent}-${key}`;
     sessionKey = (_agent, pid, sessionId) => sessionToken(sessionId) ?? pid;
     sessionPeerId = (agent, pid, sessionId) => peerId(agent, sessionKey(agent, pid, sessionId));
-    ownersFile = (id) => path8.join(peerDir(id), "owners.json");
-    linkFile = (agent, pid) => path8.join(peerDir(peerId(agent, pid)), "link.json");
-    rememberedFile = (agent, sessionId) => path8.join(stateDir(), "identities", agent, `${sessionToken(sessionId)}.json`);
+    ownersFile = (id) => path9.join(peerDir(id), "owners.json");
+    linkFile = (agent, pid) => path9.join(peerDir(peerId(agent, pid)), "link.json");
+    rememberedFile = (agent, sessionId) => path9.join(stateDir(), "identities", agent, `${sessionToken(sessionId)}.json`);
     PEER_DIR_RE = new RegExp(`^(${AGENT_ALTERNATION})-([A-Za-z0-9][A-Za-z0-9_-]*)$`);
     AGENT_PREFIX_RE = new RegExp(`^(${AGENT_ALTERNATION}):`);
     REF_RE = new RegExp(`^(${AGENT_ALTERNATION})-(\\d+|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|ses_[A-Za-z0-9]+)$`);
-    defaultCodexHome = () => configuredEnv("CODEX_HOME") || path8.join(os4.homedir(), ".codex");
-    claudeConfigDir = () => process.env.CLAUDE_CONFIG_DIR || path8.join(os4.homedir(), ".claude");
+    defaultCodexHome = () => configuredEnv("CODEX_HOME") || path9.join(os4.homedir(), ".codex");
+    claudeConfigDir = () => process.env.CLAUDE_CONFIG_DIR || path9.join(os4.homedir(), ".claude");
     HOLD_MS = 60 * 6e4;
     SESSION_KEEP_MS = 24 * 60 * 6e4;
     SERVICE_SESSION_ACTIVE_MS = 12 * 60 * 6e4;
@@ -1811,7 +1831,7 @@ var init_peers = __esm({
 import crypto6 from "node:crypto";
 import fs16 from "node:fs";
 import os9 from "node:os";
-import path19 from "node:path";
+import path20 from "node:path";
 function bridgeAlive() {
   const record2 = readJson(daemonFile());
   if (typeof record2?.pid !== "number") return false;
@@ -1840,7 +1860,7 @@ function trustedDevices() {
   return readJson(trustedFile()) ?? {};
 }
 function writeSecret(file, value) {
-  ensureDir(path19.dirname(file));
+  ensureDir(path20.dirname(file));
   writeJsonAtomic(file, value);
   try {
     fs16.chmodSync(file, 384);
@@ -1879,13 +1899,13 @@ var init_state = __esm({
     init_paths();
     init_peers();
     init_proc();
-    bridgeDir = () => path19.join(stateDir(), "bridge");
-    deviceFile = () => path19.join(bridgeDir(), "device.json");
-    trustedFile = () => path19.join(bridgeDir(), "trusted.json");
-    remoteFile = () => path19.join(bridgeDir(), "remote.json");
-    daemonFile = () => path19.join(bridgeDir(), "daemon.json");
-    keepRunningFile = () => path19.join(bridgeDir(), "keep-running.json");
-    eventsFile = () => path19.join(bridgeDir(), "events.jsonl");
+    bridgeDir = () => path20.join(stateDir(), "bridge");
+    deviceFile = () => path20.join(bridgeDir(), "device.json");
+    trustedFile = () => path20.join(bridgeDir(), "trusted.json");
+    remoteFile = () => path20.join(bridgeDir(), "remote.json");
+    daemonFile = () => path20.join(bridgeDir(), "daemon.json");
+    keepRunningFile = () => path20.join(bridgeDir(), "keep-running.json");
+    eventsFile = () => path20.join(bridgeDir(), "events.jsonl");
     onlineWindowMs = () => envDurationMs("TELEPATHY_BRIDGE_ONLINE_MS", 15e3);
     isOnline = (device, now = Date.now()) => now - Date.parse(device.lastSeen) < onlineWindowMs();
     preview = (body) => safeName(body, "", 160);
@@ -1894,10 +1914,10 @@ var init_state = __esm({
 
 // src/core/update-guard.ts
 import fs18 from "node:fs";
-import path21 from "node:path";
+import path22 from "node:path";
 import { randomUUID } from "node:crypto";
 function lockUpdates() {
-  const file = path21.join(ensureDir(stateDir()), "auto-update.lock");
+  const file = path22.join(ensureDir(stateDir()), "auto-update.lock");
   const lock = { pid: process.pid, start: procStart(process.pid), at: (/* @__PURE__ */ new Date()).toISOString(), token: randomUUID() };
   const temp = file + "." + lock.token;
   fs18.writeFileSync(temp, JSON.stringify(lock), { flag: "wx", mode: 384 });
@@ -1924,20 +1944,20 @@ function lockUpdates() {
 }
 function sessionCheck() {
   const root = stateDir();
-  const deviceFile2 = path21.join(root, "bridge", "device.json");
+  const deviceFile2 = path22.join(root, "bridge", "device.json");
   const deviceId = readJson(deviceFile2)?.id;
-  const webFile = path21.join(root, "web", "server.json");
+  const webFile = path22.join(root, "web", "server.json");
   const web = () => readJson(webFile);
   const dashboard = web();
   const active = dashboard && isSameProcess(dashboard.pid, dashboard.procStart);
   const hosts = /* @__PURE__ */ new Map();
   withProcessSnapshot(() => {
     for (const kind of ["agents", "acp-runs", "headless"]) {
-      const dir = path21.join(root, kind);
+      const dir = path22.join(root, kind);
       if (!fs18.existsSync(dir)) continue;
       for (const name of entries(dir)) {
         if (kind === "headless" && !name.endsWith(".json")) continue;
-        const file = kind === "headless" ? path21.join(dir, name) : path21.join(dir, name, "state.json");
+        const file = kind === "headless" ? path22.join(dir, name) : path22.join(dir, name, "state.json");
         const host = readJson(file);
         if (host && (!host.status || host.status === "ready") && isSameProcess(host.pid, host.procStart)) hosts.set(file, host);
       }
@@ -1945,7 +1965,7 @@ function sessionCheck() {
   });
   return () => {
     const problems = [];
-    if (active && !fs18.existsSync(path21.join(root, "web", "paused.json"))) {
+    if (active && !fs18.existsSync(path22.join(root, "web", "paused.json"))) {
       const current = web();
       if (!current || current.port !== dashboard.port || current.key !== dashboard.key || !isSameProcess(current.pid, current.procStart)) {
         problems.push("dashboard link changed or server exited");
@@ -1956,7 +1976,7 @@ function sessionCheck() {
       for (const [file, before] of hosts) {
         const after = readJson(file);
         if (!after || !isSameProcess(before.pid, before.procStart) || fields.some((name) => before[name] !== void 0 && before[name] !== after[name]) || before.status === "ready" && after.status !== "ready") {
-          problems.push(path21.relative(root, file) + " stopped or changed identity during the update");
+          problems.push(path22.relative(root, file) + " stopped or changed identity during the update");
         }
       }
     });
@@ -1978,11 +1998,11 @@ var init_update_guard = __esm({
 // src/core/workbuddy-cli.ts
 import fs19 from "node:fs";
 import os10 from "node:os";
-import path22 from "node:path";
+import path23 from "node:path";
 function workbuddyApps(roots = appRoots()) {
   return APPS.flatMap(({ name, dir }) => {
-    const cli = roots.map((root) => path22.join(root, name, "Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy")).find((file) => fs19.existsSync(file));
-    return cli ? [{ cli, configDir: path22.join(os10.homedir(), dir) }] : [];
+    const cli = roots.map((root) => path23.join(root, name, "Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy")).find((file) => fs19.existsSync(file));
+    return cli ? [{ cli, configDir: path23.join(os10.homedir(), dir) }] : [];
   });
 }
 var APPS, appRoots, workbuddyStep, workbuddyAppOf, buddyFailed;
@@ -1995,13 +2015,13 @@ var init_workbuddy_cli = __esm({
       { name: "WorkBuddy AI.app", dir: ".workbuddy-ai" },
       { name: "WorkBuddy.app", dir: ".workbuddy" }
     ];
-    appRoots = () => inTestSandbox() ? [process.env.TELEPATHY_WORKBUDDY_APPS ?? ""].filter(Boolean) : ["/Applications", path22.join(os10.homedir(), "Applications")];
+    appRoots = () => inTestSandbox() ? [process.env.TELEPATHY_WORKBUDDY_APPS ?? ""].filter(Boolean) : ["/Applications", path23.join(os10.homedir(), "Applications")];
     workbuddyStep = (app, args) => ({
       cmd: app.cli,
       args,
       env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1", CODEBUDDY_CONFIG_DIR: app.configDir }
     });
-    workbuddyAppOf = (pluginDir, apps = workbuddyApps()) => apps.find((app) => path22.resolve(pluginDir).startsWith(app.configDir + path22.sep));
+    workbuddyAppOf = (pluginDir, apps = workbuddyApps()) => apps.find((app) => path23.resolve(pluginDir).startsWith(app.configDir + path23.sep));
     buddyFailed = (output) => /✘|Authentication required|is not installed|not found|^\s*(Error|Failed)\b/m.test(output);
   }
 });
@@ -2009,7 +2029,7 @@ var init_workbuddy_cli = __esm({
 // src/cli/harnesses.ts
 import { execFileSync as execFileSync5 } from "node:child_process";
 import fs20 from "node:fs";
-import path23 from "node:path";
+import path24 from "node:path";
 function binPath(cmd, env = process.env) {
   try {
     const found = execFileSync5(process.platform === "win32" ? "where" : "which", [cmd], { env, encoding: "utf8" }).split("\n")[0].trim();
@@ -2021,7 +2041,7 @@ function binPath(cmd, env = process.env) {
 function retiredAdapter(acp, env = process.env) {
   if (!acp.replaces) return void 0;
   const found = binPath(acp.bin, env);
-  return found && found.split(path23.sep).join("/").includes(`/node_modules/${acp.replaces}/`) ? acp.replaces : void 0;
+  return found && found.split(path24.sep).join("/").includes(`/node_modules/${acp.replaces}/`) ? acp.replaces : void 0;
 }
 var REPO, OPENCODE_SPEC, HARNESSES, harnesses;
 var init_harnesses = __esm({
@@ -2227,7 +2247,7 @@ var init_harnesses = __esm({
 });
 
 // src/cli/launch.ts
-import path24 from "node:path";
+import path25 from "node:path";
 function pluginInstalled(agent) {
   const installs = agent === "copilot" ? findInstalls() : installsInScope();
   if (agent === "grok" || agent === "cursor") return installs.some((install) => install.agent === "claude");
@@ -2246,8 +2266,8 @@ function pointClaudeAtScopedPlugin(env) {
   if (!isolatedStateRoots()) return;
   const install = installsInScope().find((item) => item.agent === "claude");
   if (!install) return;
-  const dirs = (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path24.delimiter).filter(Boolean);
-  if (!dirs.includes(install.dir)) env.CLAUDE_CODE_PLUGIN_DIRS = [install.dir, ...dirs].join(path24.delimiter);
+  const dirs = (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path25.delimiter).filter(Boolean);
+  if (!dirs.includes(install.dir)) env.CLAUDE_CODE_PLUGIN_DIRS = [install.dir, ...dirs].join(path25.delimiter);
 }
 var init_launch = __esm({
   "src/cli/launch.ts"() {
@@ -2262,34 +2282,34 @@ var init_launch = __esm({
 // src/core/plugin-files.ts
 import fs21 from "node:fs";
 import os11 from "node:os";
-import path25 from "node:path";
+import path26 from "node:path";
 function installedCopy(previous, installs = installsInScope()) {
-  const app = (i) => i.agent === "workbuddy" ? path25.resolve(i.dir).split(path25.join("plugins", "cache"))[0] : "";
+  const app = (i) => i.agent === "workbuddy" ? path26.resolve(i.dir).split(path26.join("plugins", "cache"))[0] : "";
   const candidates = installs.filter((i) => i.agent === previous.agent && i.marketplace === previous.marketplace && app(i) === app(previous));
-  return candidates.find((i) => path25.resolve(i.dir) === path25.resolve(previous.dir)) ?? (candidates.length === 1 ? candidates[0] : void 0);
+  return candidates.find((i) => path26.resolve(i.dir) === path26.resolve(previous.dir)) ?? (candidates.length === 1 ? candidates[0] : void 0);
 }
 function verifyReplacement(install, target) {
-  const files2 = runtimeFiles.filter((file) => fs21.existsSync(path25.join(install.dir, file)));
+  const files2 = runtimeFiles.filter((file) => fs21.existsSync(path26.join(install.dir, file)));
   return (next) => {
     if (!next || !fs21.existsSync(next.dir)) throw new Error("plugin missing after update");
     if (!isNewer(next.version, install.version) || target && isNewer(target, next.version)) {
       throw new Error("found " + next.version + " after update, expected " + (target ?? "a newer version"));
     }
     for (const file of files2) {
-      const stat = fs21.statSync(path25.join(next.dir, file), { throwIfNoEntry: false });
+      const stat = fs21.statSync(path26.join(next.dir, file), { throwIfNoEntry: false });
       if (!stat?.isFile() || !stat.size) throw new Error("incomplete plugin, missing " + file);
     }
     if (install.agent === "codex" && files2.length) {
-      const manifest = readJson(path25.join(next.dir, ".codex-plugin/plugin.json"));
+      const manifest = readJson(path26.join(next.dir, ".codex-plugin/plugin.json"));
       if (manifest?.version !== next.version) throw new Error("Codex manifest does not match the installed version");
     }
   };
 }
 function swapFolder(src, dest, verify) {
-  const parent = ensureDir(path25.dirname(dest));
-  const temp = fs21.mkdtempSync(path25.join(parent, ".tp-swap-"));
-  const next = path25.join(temp, "next");
-  const prior = path25.join(temp, "prior");
+  const parent = ensureDir(path26.dirname(dest));
+  const temp = fs21.mkdtempSync(path26.join(parent, ".tp-swap-"));
+  const next = path26.join(temp, "next");
+  const prior = path26.join(temp, "prior");
   try {
     copy(src, next);
     if (fs21.existsSync(dest)) fs21.renameSync(dest, prior);
@@ -2310,39 +2330,39 @@ function managed(install) {
   const { dir, agent } = install;
   if (!folder(dir) || outsideIsolatedHome(dir)) return;
   if (agent === "qwen" || agent === "antigravity") return "fixed";
-  if (agent === "copilot" && path25.basename(dir) === "telepathy" && path25.basename(path25.dirname(path25.dirname(dir))) === "installed-plugins") return "fixed";
+  if (agent === "copilot" && path26.basename(dir) === "telepathy" && path26.basename(path26.dirname(path26.dirname(dir))) === "installed-plugins") return "fixed";
   if (agent === "grok") {
-    const repo = path25.basename(dir) === "plugin" ? path25.dirname(dir) : dir;
-    if (path25.basename(path25.dirname(repo)) === "installed-plugins") return "fixed";
+    const repo = path26.basename(dir) === "plugin" ? path26.dirname(dir) : dir;
+    if (path26.basename(path26.dirname(repo)) === "installed-plugins") return "fixed";
   }
-  if (agent === "cursor" && path25.basename(path25.dirname(dir)) === "telepathy") return "versions";
-  if (!version.test(path25.basename(dir))) return;
-  const parent = path25.dirname(dir);
-  if (agent === "devin" && /telepathy/i.test(path25.basename(parent))) return "versions";
-  if (agent === "codex" && path25.basename(parent) === "telepathy") return "versions";
-  if ((agent === "codebuddy" || agent === "workbuddy") && path25.basename(parent) === "telepathy" && path25.basename(path25.dirname(path25.dirname(parent))) === "cache") return "versions";
+  if (agent === "cursor" && path26.basename(path26.dirname(dir)) === "telepathy") return "versions";
+  if (!version.test(path26.basename(dir))) return;
+  const parent = path26.dirname(dir);
+  if (agent === "devin" && /telepathy/i.test(path26.basename(parent))) return "versions";
+  if (agent === "codex" && path26.basename(parent) === "telepathy") return "versions";
+  if ((agent === "codebuddy" || agent === "workbuddy") && path26.basename(parent) === "telepathy" && path26.basename(path26.dirname(path26.dirname(parent))) === "cache") return "versions";
   if (agent === "claude") {
-    const cache3 = path25.join(process.env.CLAUDE_CONFIG_DIR || path25.join(os11.homedir(), ".claude"), "plugins", "cache");
-    if (path25.basename(parent) === "telepathy" && path25.dirname(path25.dirname(parent)) === cache3) return "versions";
+    const cache3 = path26.join(process.env.CLAUDE_CONFIG_DIR || path26.join(os11.homedir(), ".claude"), "plugins", "cache");
+    if (path26.basename(parent) === "telepathy" && path26.dirname(path26.dirname(parent)) === cache3) return "versions";
   }
 }
 async function protectPlugin(install, target, change) {
   const mode = managed(install);
   const verify = verifyReplacement(install, target);
-  const parent = path25.dirname(install.dir);
+  const parent = path26.dirname(install.dir);
   const saved = /* @__PURE__ */ new Map();
   const isRelease = (name) => install.agent === "cursor" ? /^[a-f0-9]{40}$/i.test(name) : version.test(name);
-  const root = fs21.mkdtempSync(path25.join(ensureDir(stateDir()), "update-"));
-  const registry2 = path25.join(process.env.CLAUDE_CONFIG_DIR || path25.join(os11.homedir(), ".claude"), "plugins/installed_plugins.json");
+  const root = fs21.mkdtempSync(path26.join(ensureDir(stateDir()), "update-"));
+  const registry2 = path26.join(process.env.CLAUDE_CONFIG_DIR || path26.join(os11.homedir(), ".claude"), "plugins/installed_plugins.json");
   const key = "telepathy@" + install.marketplace;
   const entry = mode && install.agent === "claude" ? readJson(registry2)?.plugins?.[key] : void 0;
   let preserve = false;
   try {
     const versions = mode === "versions" ? fs21.readdirSync(parent).filter(isRelease) : [];
-    const dirs = mode === "fixed" ? [install.dir] : versions.map((name) => path25.join(parent, name));
+    const dirs = mode === "fixed" ? [install.dir] : versions.map((name) => path26.join(parent, name));
     for (const dir of dirs) {
       if (!folder(dir)) continue;
-      const to = path25.join(root, String(saved.size));
+      const to = path26.join(root, String(saved.size));
       copy(dir, to);
       saved.set(dir, to);
     }
@@ -2357,7 +2377,7 @@ async function protectPlugin(install, target, change) {
       if (!result.ok && mode === "versions" && folder(parent)) {
         for (const v of fs21.readdirSync(parent)) {
           if (!isRelease(v) || versions.includes(v)) continue;
-          const dir = path25.join(parent, v);
+          const dir = path26.join(parent, v);
           if (folder(dir)) fs21.rmSync(dir, { recursive: true, force: true });
         }
       }
@@ -2366,10 +2386,10 @@ async function protectPlugin(install, target, change) {
           swapFolder(backup, dir);
         } else if (mode === "versions" && folder(dir)) {
           for (const file of runtimeFiles) {
-            const source = path25.join(backup, file);
-            const dest = path25.join(dir, file);
+            const source = path26.join(backup, file);
+            const dest = path26.join(dir, file);
             if (fs21.existsSync(source) && !fs21.existsSync(dest)) {
-              ensureDir(path25.dirname(dest));
+              ensureDir(path26.dirname(dest));
               fs21.copyFileSync(source, dest, fs21.constants.COPYFILE_EXCL);
             }
           }
@@ -2419,7 +2439,7 @@ var init_plugin_files = __esm({
 // src/cli-self-update.ts
 import { execFileSync as execFileSync6, spawn as spawn4 } from "node:child_process";
 import fs22 from "node:fs";
-import path26 from "node:path";
+import path27 from "node:path";
 function globalPackageDir(name) {
   if (inTestSandbox()) {
     const npm = resolveOnPath("npm");
@@ -2431,7 +2451,7 @@ function globalPackageDir(name) {
   } catch {
     return void 0;
   }
-  const dir = path26.join(root, name);
+  const dir = path27.join(root, name);
   try {
     return manifestOf(dir).name === name && !outsideIsolatedHome(dir) && fs22.lstatSync(dir).isDirectory() ? dir : void 0;
   } catch {
@@ -2466,13 +2486,13 @@ async function updateGlobalPackage(dir, name, label, check, tryOut = async () =>
   if (dryRun) return { ok: true, changed: true, line: `${label}: \`npm install -g ${name}@${latest}\` (installed ${current ?? "unknown"})` };
   let stage;
   try {
-    stage = fs22.mkdtempSync(path26.join(path26.dirname(dir), `.${path26.basename(name)}-`));
+    stage = fs22.mkdtempSync(path27.join(path27.dirname(dir), `.${path27.basename(name)}-`));
     const result = await runHarnessCommand({
       cmd: "npm",
       args: ["install", "-g", `${name}@${latest}`, "--prefix", stage, "--ignore-scripts", "--no-fund", "--no-audit", "--registry", registry()]
     });
     if (!result.ok) throw new Error(result.output.trim().split("\n").at(-1) || "npm install failed");
-    const next = path26.join(stage, process.platform === "win32" ? "" : "lib", "node_modules", name);
+    const next = path27.join(stage, process.platform === "win32" ? "" : "lib", "node_modules", name);
     check(next, latest);
     await tryOut(next);
     swapFolder(next, dir, () => check(dir, latest));
@@ -2489,7 +2509,7 @@ async function updateGlobalCli(options = {}) {
   return updateGlobalPackage(dir, PACKAGE, "telepathy CLI", (d, latest) => {
     const pkg = manifestOf(d);
     if (pkg.name !== PACKAGE || pkg.version !== latest || pkg.bin?.telepathy !== "dist/telepathy.mjs" || Object.keys(pkg.dependencies ?? {}).length) throw new Error("unexpected CLI package layout");
-    const entry = path26.join(d, "dist/telepathy.mjs");
+    const entry = path27.join(d, "dist/telepathy.mjs");
     if (!fs22.lstatSync(entry).isFile()) throw new Error("missing CLI bundle");
     const reported = execFileSync6(process.execPath, [entry, "--version"], {
       env: { ...process.env, TELEPATHY_AUTO_UPDATE: "0" },
@@ -2538,15 +2558,15 @@ async function updateAdapter(harness, options = {}) {
   if (!acp || !name) return void 0;
   const running = binPath(acp.bin);
   const dir = running && globalPackageDir(name);
-  if (!dir || !running.startsWith(fs22.realpathSync(dir) + path26.sep)) return void 0;
+  if (!dir || !running.startsWith(fs22.realpathSync(dir) + path27.sep)) return void 0;
   const entryOf = (d) => manifestOf(d).bin?.[acp.bin];
   const entry = entryOf(dir);
   if (typeof entry !== "string") return void 0;
   return updateGlobalPackage(dir, name, `${agentLabel(harness.agent)} adapter`, (d, latest) => {
     const pkg = manifestOf(d);
     if (pkg.name !== name || pkg.version !== latest || entryOf(d) !== entry) throw new Error(`the package changed its layout; run \`${acp.installHint}@latest\``);
-    if (!fs22.statSync(path26.join(d, entry)).isFile()) throw new Error("its program is missing");
-  }, (d) => answersInitialize(path26.join(d, entry), harness), options.dryRun);
+    if (!fs22.statSync(path27.join(d, entry)).isFile()) throw new Error("its program is missing");
+  }, (d) => answersInitialize(path27.join(d, entry), harness), options.dryRun);
 }
 var PACKAGE, registry, manifestOf, globalCliDir;
 var init_cli_self_update = __esm({
@@ -2562,7 +2582,7 @@ var init_cli_self_update = __esm({
     await init_update_all();
     PACKAGE = "telepathy-cli";
     registry = () => (process.env.TELEPATHY_NPM_REGISTRY || "https://registry.npmjs.org").replace(/\/$/, "");
-    manifestOf = (dir) => JSON.parse(fs22.readFileSync(path26.join(dir, "package.json"), "utf8"));
+    manifestOf = (dir) => JSON.parse(fs22.readFileSync(path27.join(dir, "package.json"), "utf8"));
     globalCliDir = () => globalPackageDir(PACKAGE);
   }
 });
@@ -2680,9 +2700,9 @@ var init_rpc = __esm({
 // src/core/gatekeeper.ts
 import { execFileSync as execFileSync7, spawn as spawn5 } from "node:child_process";
 import fs23 from "node:fs";
-import path27 from "node:path";
+import path28 from "node:path";
 function executablePath(cmd, env = process.env) {
-  const candidates = cmd.includes("/") ? [cmd] : (env.PATH ?? "").split(path27.delimiter).filter(Boolean).map((dir) => path27.join(dir, cmd));
+  const candidates = cmd.includes("/") ? [cmd] : (env.PATH ?? "").split(path28.delimiter).filter(Boolean).map((dir) => path28.join(dir, cmd));
   for (const file of candidates) {
     try {
       fs23.accessSync(file, fs23.constants.X_OK);
@@ -2846,7 +2866,7 @@ async function trustTelepathyCodexHooks(statuses) {
         return { trusted, left: [...left, ...missed], error: `Codex still shows ${missed.map((h) => h.eventName || h.key).join(", ")} as not trusted` };
       }
       return { trusted, left };
-    }, (path37) => via = path37);
+    }, (path38) => via = path38);
     return { ...result, via };
   } catch (err) {
     return { trusted: [], left: [], error: err.message };
@@ -2875,7 +2895,7 @@ var init_codex_hooks = __esm({
 // src/core/kimi-plugin.ts
 import { execFileSync as execFileSync8 } from "node:child_process";
 import fs24 from "node:fs";
-import path28 from "node:path";
+import path29 from "node:path";
 function parseSource(source) {
   let url;
   try {
@@ -2912,16 +2932,16 @@ async function resolveSha(owner, repo, ref) {
 }
 function readManifestVersion(root) {
   try {
-    const version2 = JSON.parse(fs24.readFileSync(path28.join(root, ".kimi-plugin", "plugin.json"), "utf8")).version;
+    const version2 = JSON.parse(fs24.readFileSync(path29.join(root, ".kimi-plugin", "plugin.json"), "utf8")).version;
     return typeof version2 === "string" ? version2 : void 0;
   } catch {
     return void 0;
   }
 }
 function writeInstalled(plugins) {
-  const dir = path28.join(kimiHome(), "plugins");
+  const dir = path29.join(kimiHome(), "plugins");
   fs24.mkdirSync(dir, { recursive: true });
-  const final = path28.join(dir, "installed.json");
+  const final = path29.join(dir, "installed.json");
   fs24.writeFileSync(`${final}.tmp`, JSON.stringify({ version: 1, plugins }, null, 2), "utf8");
   fs24.renameSync(`${final}.tmp`, final);
 }
@@ -2941,16 +2961,16 @@ async function installKimiPlugin(options = {}) {
   try {
     const ref = await resolveRef(owner, repo, parsed.ref);
     const sha = await resolveSha(owner, repo, ref);
-    const managed2 = path28.join(home2, "plugins", "managed", ID);
+    const managed2 = path29.join(home2, "plugins", "managed", ID);
     const current = existing ? readManifestVersion(existing.root) : void 0;
     if (existing && existing.github?.installedSha === sha && current) {
       if (options.target && isNewer(options.target, current)) throw new Error("Kimi release is still at " + current);
       return { ok: true, output: `already at ${ref.value} (${sha.slice(0, 12)})`, version: current, changed: false };
     }
     if (options.dryRun) return { ok: true, output: `would download ${owner}/${repo}@${ref.value} (${sha.slice(0, 12)}) into ${managed2}` };
-    const parent = path28.dirname(managed2);
+    const parent = path29.dirname(managed2);
     fs24.mkdirSync(parent, { recursive: true });
-    const staging = fs24.mkdtempSync(path28.join(parent, `${ID}-`));
+    const staging = fs24.mkdtempSync(path29.join(parent, `${ID}-`));
     const previous = `${staging}-previous`;
     const archive = `${staging}.tar.gz`;
     let moved = false;
@@ -2964,7 +2984,7 @@ async function installKimiPlugin(options = {}) {
       if (!version2) throw new Error("the download has no .kimi-plugin/plugin.json");
       if (options.target && isNewer(options.target, version2)) throw new Error("Kimi release is still at " + version2);
       if (current && isNewer(current, version2)) throw new Error("refusing to downgrade the Kimi plugin");
-      if (existing && fs24.existsSync(path28.join(existing.root, "plugin/dist/server.mjs")) && !fs24.existsSync(path28.join(staging, "plugin/dist/server.mjs"))) throw new Error("incomplete Kimi plugin");
+      if (existing && fs24.existsSync(path29.join(existing.root, "plugin/dist/server.mjs")) && !fs24.existsSync(path29.join(staging, "plugin/dist/server.mjs"))) throw new Error("incomplete Kimi plugin");
       try {
         fs24.renameSync(managed2, previous);
         moved = true;
@@ -3016,7 +3036,7 @@ var init_kimi_plugin = __esm({
 });
 
 // src/version-check.ts
-import path29 from "node:path";
+import path30 from "node:path";
 function cachedGithubVersion() {
   return readJson(cacheFile())?.version;
 }
@@ -3044,7 +3064,7 @@ var init_version_check = __esm({
     init_define_TELEPATHY_WEB();
     init_paths();
     DEFAULT_URL = "https://raw.githubusercontent.com/Winterrks/telepathy/main/package.json";
-    cacheFile = () => path29.join(stateDir(), "github-version.json");
+    cacheFile = () => path30.join(stateDir(), "github-version.json");
   }
 });
 
@@ -3052,7 +3072,7 @@ var init_version_check = __esm({
 import { spawn as spawn7 } from "node:child_process";
 import fs25 from "node:fs";
 import os13 from "node:os";
-import path30 from "node:path";
+import path31 from "node:path";
 function stepsFor(install) {
   const marketplace = install.marketplace ?? "telepathy";
   switch (install.agent) {
@@ -3129,23 +3149,23 @@ async function runHarnessCommand({ cmd, args, env: extra, failed }, cwd = os13.h
   });
 }
 async function refreshPackageCache(install, target) {
-  const cache3 = process.env.XDG_CACHE_HOME || path30.join(os13.homedir(), ".cache");
+  const cache3 = process.env.XDG_CACHE_HOME || path31.join(os13.homedir(), ".cache");
   const npm = isOpencodeNpmInstall(install);
-  const base = path30.join(cache3, install.agent);
-  const relative = path30.relative(base, install.dir).split(path30.sep);
+  const base = path31.join(cache3, install.agent);
+  const relative = path31.relative(base, install.dir).split(path31.sep);
   if (outsideIsolatedHome(base) || relative.includes("..") || !["npm", "packages"].includes(relative[0])) {
     throw new Error("plugin cache outside the active profile");
   }
   const verify = verifyReplacement(install, target);
-  const stage = fs25.mkdtempSync(path30.join(base, ".telepathy-update-"));
+  const stage = fs25.mkdtempSync(path31.join(base, ".telepathy-update-"));
   const env = { ...process.env, TELEPATHY_DISABLED: "1", TELEPATHY_AUTO_UPDATE: "0", XDG_CACHE_HOME: stage };
   try {
     if (npm) {
       Object.assign(env, {
         HOME: stage,
-        XDG_CONFIG_HOME: path30.join(stage, "config"),
-        XDG_DATA_HOME: path30.join(stage, "data"),
-        XDG_STATE_HOME: path30.join(stage, "state"),
+        XDG_CONFIG_HOME: path31.join(stage, "config"),
+        XDG_DATA_HOME: path31.join(stage, "data"),
+        XDG_STATE_HOME: path31.join(stage, "state"),
         OPENCODE_DISABLE_AUTOUPDATE: "true",
         NPM_CONFIG_IGNORE_SCRIPTS: "true"
       });
@@ -3153,21 +3173,21 @@ async function refreshPackageCache(install, target) {
     }
     const result = await runHarnessCommand(npm ? { cmd: "opencode", args: ["plugin", "add", OPENCODE_SPEC2] } : { cmd: install.agent, args: ["debug", "config"] }, npm ? stage : os13.homedir(), env);
     if (!result.ok && result.held) return result;
-    const staged = path30.join(stage, install.agent);
-    const parent = path30.join(staged, relative[0], relative[1]);
+    const staged = path31.join(stage, install.agent);
+    const parent = path31.join(staged, relative[0], relative[1]);
     const timestamp = npm && fs25.existsSync(parent) ? fs25.readdirSync(parent).filter((n) => /^\d+$/.test(n)).sort().at(-1) : void 0;
     if (npm && timestamp) relative[2] = timestamp;
-    const next = path30.join(staged, ...relative);
-    const pkg = readJson(path30.join(next, "package.json"));
+    const next = path31.join(staged, ...relative);
+    const pkg = readJson(path31.join(next, "package.json"));
     if (!result.ok || !pkg?.version || pkg.name !== "telepathy" || npm && !timestamp) {
       return { ok: false, output: "it didn't reinstall telepathy, so the old copy was kept." };
     }
     verify({ ...install, version: pkg.version, dir: next });
     if (npm) {
-      const currentDir = path30.dirname(path30.dirname(install.dir));
-      const newDir = path30.join(path30.dirname(currentDir), timestamp);
-      if (fs25.existsSync(newDir) || Number(timestamp) <= Number(path30.basename(currentDir))) throw new Error("invalid OpenCode install time");
-      fs25.renameSync(path30.join(parent, timestamp), newDir);
+      const currentDir = path31.dirname(path31.dirname(install.dir));
+      const newDir = path31.join(path31.dirname(currentDir), timestamp);
+      if (fs25.existsSync(newDir) || Number(timestamp) <= Number(path31.basename(currentDir))) throw new Error("invalid OpenCode install time");
+      fs25.renameSync(path31.join(parent, timestamp), newDir);
     } else {
       swapFolder(next, install.dir, () => {
         verify(installedCopy(install));
@@ -3391,7 +3411,7 @@ var init_update_all = __esm({
 // src/bridge/revive.ts
 import { spawn as spawn8 } from "node:child_process";
 import fs26 from "node:fs";
-import path31 from "node:path";
+import path32 from "node:path";
 function reviveBridge() {
   if (process.env.TELEPATHY_BRIDGE_REVIVE === "0") return false;
   if (inTestSandbox() && process.env.TELEPATHY_BRIDGE_REVIVE !== "1") return false;
@@ -3406,7 +3426,7 @@ function reviveBridge() {
     writeJsonAtomic(attemptFile(), { at: Date.now() });
     const env = withoutSessionMarkers(process.env);
     if (typeof keep.port === "number") env.TELEPATHY_BRIDGE_PORT = String(keep.port);
-    const log = fs26.openSync(path31.join(bridgeDir(), "daemon.log"), "a", 384);
+    const log = fs26.openSync(path32.join(bridgeDir(), "daemon.log"), "a", 384);
     fs26.writeSync(log, "telepathy bridge: it should be running and is not (a crash, a restart of this machine); starting it again.\n");
     const script = /\.(mjs|js|ts)$/.test(entry);
     const child = spawn8(script ? process.execPath : entry, script ? [entry, "bridge", "run"] : ["bridge", "run"], {
@@ -3433,7 +3453,7 @@ var init_revive = __esm({
     init_sandbox_launch();
     init_state();
     reviveEveryMs = () => envDurationMs("TELEPATHY_BRIDGE_REVIVE_MS", 10 * 6e4);
-    attemptFile = () => path31.join(bridgeDir(), "revive.json");
+    attemptFile = () => path32.join(bridgeDir(), "revive.json");
   }
 });
 
@@ -3449,18 +3469,18 @@ __export(auto_update_exports, {
 });
 import { spawn as spawn9 } from "node:child_process";
 import fs27 from "node:fs";
-import path32 from "node:path";
+import path33 from "node:path";
 import { fileURLToPath } from "node:url";
 function autoUpdateEnabled() {
   const env = configuredEnv("TELEPATHY_AUTO_UPDATE")?.toLowerCase();
   if (env === "0" || env === "off" || env === "false" || env === "no") return false;
   if (env === "1" || env === "on" || env === "true" || env === "yes") return true;
-  const cfg = readJson(path32.join(stateDir(), "config.json"));
+  const cfg = readJson(path33.join(stateDir(), "config.json"));
   if (typeof cfg?.autoUpdate === "boolean") return cfg.autoUpdate;
   return true;
 }
 function setAutoUpdate(on) {
-  const file = path32.join(stateDir(), "config.json");
+  const file = path33.join(stateDir(), "config.json");
   const cfg = readJson(file) ?? {};
   cfg.autoUpdate = on;
   writeJsonAtomic(file, cfg);
@@ -3483,9 +3503,9 @@ function logAutoUpdate(line) {
 function autoUpdateEntry() {
   const override = process.env.TELEPATHY_AUTO_UPDATE_ENTRY;
   if (override) return override;
-  const dir = path32.dirname(fileURLToPath(import.meta.url));
+  const dir = path33.dirname(fileURLToPath(import.meta.url));
   for (const name of ["hook.mjs", "hook.ts"]) {
-    const candidate = path32.join(dir, name);
+    const candidate = path33.join(dir, name);
     if (fs27.existsSync(candidate)) return candidate;
   }
   return fileURLToPath(import.meta.url);
@@ -3552,21 +3572,21 @@ var init_auto_update = __esm({
     init_revive();
     init_version_check();
     DAY_MS = 24 * 60 * 60 * 1e3;
-    stampFile = () => path32.join(stateDir(), "auto-update.json");
-    logFile = () => path32.join(stateDir(), "auto-update.log");
+    stampFile = () => path33.join(stateDir(), "auto-update.json");
+    logFile = () => path33.join(stateDir(), "auto-update.log");
   }
 });
 
 // src/hook.ts
 init_define_TELEPATHY_WEB();
 import fs30 from "node:fs";
-import path36 from "node:path";
+import path37 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/core/claude-socket.ts
 init_define_TELEPATHY_WEB();
 import fs12 from "node:fs";
-import path13 from "node:path";
+import path14 from "node:path";
 
 // src/core/debug.ts
 init_define_TELEPATHY_WEB();
@@ -3587,7 +3607,7 @@ function debugLog(component, line) {
 init_define_TELEPATHY_WEB();
 import fs11 from "node:fs";
 import os6 from "node:os";
-import path12 from "node:path";
+import path13 from "node:path";
 
 // src/core/codex-activity.ts
 init_define_TELEPATHY_WEB();
@@ -3740,7 +3760,7 @@ init_define_TELEPATHY_WEB();
 init_codex_daemon();
 import { execFile, spawn as spawn2 } from "node:child_process";
 import os5 from "node:os";
-import path10 from "node:path";
+import path11 from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
 init_paths();
@@ -3753,7 +3773,7 @@ init_paths();
 init_peers();
 import crypto2 from "node:crypto";
 import fs9 from "node:fs";
-import path9 from "node:path";
+import path10 from "node:path";
 
 // src/core/tags.ts
 init_define_TELEPATHY_WEB();
@@ -3776,20 +3796,20 @@ function newMessageId() {
   return `m-${Date.now().toString(36).padStart(9, "0")}-${crypto2.randomBytes(3).toString("hex")}`;
 }
 function writeToInbox(msg) {
-  writeJsonAtomic(path9.join(inboxDir(msg.to.id), `${msg.id}.json`), msg);
+  writeJsonAtomic(path10.join(inboxDir(msg.to.id), `${msg.id}.json`), msg);
 }
 function archiveMessage(msg) {
-  writeJsonAtomic(path9.join(archiveDir(msg.to.id), `${msg.id}.json`), msg);
+  writeJsonAtomic(path10.join(archiveDir(msg.to.id), `${msg.id}.json`), msg);
   pruneArchive(msg.to.id);
 }
 function deliveryBlocked(peerId2, msg, now = Date.now()) {
-  if (fs9.existsSync(path9.join(withdrawnDir(peerId2), `${msg.id}.json`))) return true;
+  if (fs9.existsSync(path10.join(withdrawnDir(peerId2), `${msg.id}.json`))) return true;
   return typeof msg.deliverBy === "number" && Number.isFinite(msg.deliverBy) && now >= msg.deliverBy;
 }
 function withdrawEverywhere(peerId2, messageId) {
   const file = `${messageId}.json`;
-  const dest = path9.join(ensureDir(withdrawnDir(peerId2)), file);
-  const sources = [path9.join(inboxDir(peerId2), file), path9.join(archiveDir(peerId2), file)];
+  const dest = path10.join(ensureDir(withdrawnDir(peerId2)), file);
+  const sources = [path10.join(inboxDir(peerId2), file), path10.join(archiveDir(peerId2), file)];
   if (!fs9.existsSync(dest)) {
     for (const src of sources) {
       try {
@@ -3820,9 +3840,9 @@ function claimInbox(peerId2, skip) {
   for (const file of files2) {
     const id = file.slice(0, -".json".length);
     if (skip?.has(id)) continue;
-    const target = path9.join(ensureDir(archiveDir(peerId2)), file);
+    const target = path10.join(ensureDir(archiveDir(peerId2)), file);
     try {
-      fs9.renameSync(path9.join(inboxDir(peerId2), file), target);
+      fs9.renameSync(path10.join(inboxDir(peerId2), file), target);
     } catch {
       continue;
     }
@@ -3846,7 +3866,7 @@ function pendingMessages(peerId2) {
   }
   const pending = [];
   for (const file of files2) {
-    const msg = readJson(path9.join(inboxDir(peerId2), file));
+    const msg = readJson(path10.join(inboxDir(peerId2), file));
     if (!msg) continue;
     if (deliveryBlocked(peerId2, msg)) {
       withdrawEverywhere(peerId2, msg.id);
@@ -3858,15 +3878,15 @@ function pendingMessages(peerId2) {
 }
 function archivePending(peerId2, id) {
   try {
-    fs9.renameSync(path9.join(inboxDir(peerId2), `${id}.json`), path9.join(ensureDir(archiveDir(peerId2)), `${id}.json`));
+    fs9.renameSync(path10.join(inboxDir(peerId2), `${id}.json`), path10.join(ensureDir(archiveDir(peerId2)), `${id}.json`));
   } catch {
   }
 }
 function archiveSettled(peerId2, id) {
-  const dest = path9.join(ensureDir(archiveDir(peerId2)), `${id}.json`);
+  const dest = path10.join(ensureDir(archiveDir(peerId2)), `${id}.json`);
   for (const dir of [inboxDir(peerId2), withdrawnDir(peerId2)]) {
     try {
-      fs9.renameSync(path9.join(dir, `${id}.json`), dest);
+      fs9.renameSync(path10.join(dir, `${id}.json`), dest);
       return;
     } catch {
     }
@@ -3876,7 +3896,7 @@ function pruneArchive(peerId2) {
   try {
     const files2 = fs9.readdirSync(archiveDir(peerId2)).filter((f) => MSG_FILE_RE.test(f)).sort();
     for (const f of files2.slice(0, Math.max(0, files2.length - ARCHIVE_KEEP))) {
-      fs9.rmSync(path9.join(archiveDir(peerId2), f), { force: true });
+      fs9.rmSync(path10.join(archiveDir(peerId2), f), { force: true });
     }
   } catch {
   }
@@ -3898,11 +3918,11 @@ function openTag(msg, extra = {}) {
 }
 var closeTag = `</${PEER_MESSAGE_TAG}>`;
 function isHosted(id) {
-  return !!id && fs9.existsSync(path9.join(peerDir(id), "hosted.json"));
+  return !!id && fs9.existsSync(path10.join(peerDir(id), "hosted.json"));
 }
 function hostedParent(id) {
   if (!id) return void 0;
-  const parent = readJson(path9.join(peerDir(id), "hosted.json"))?.parent;
+  const parent = readJson(path10.join(peerDir(id), "hosted.json"))?.parent;
   return typeof parent === "string" && parent ? parent : void 0;
 }
 function formatAsUserTurn(msg, reply2) {
@@ -3944,7 +3964,7 @@ function codexCandidateBins() {
   const configured = process.env.TELEPATHY_CODEX_BIN;
   if (configured) return [configured];
   if (inTestSandbox()) return ["codex"];
-  return ["codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex", path10.join(os5.homedir(), ".local", "bin", "codex")];
+  return ["codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex", path11.join(os5.homedir(), ".local", "bin", "codex")];
 }
 function sandboxCodexHomeBlock(codexHome) {
   if (!inTestSandbox()) return void 0;
@@ -4087,22 +4107,22 @@ init_define_TELEPATHY_WEB();
 import { spawn as spawn3 } from "node:child_process";
 import crypto3 from "node:crypto";
 import fs10 from "node:fs";
-import path11 from "node:path";
+import path12 from "node:path";
 init_paths();
 var WAKE_DEBOUNCE_MS = 400;
 var WAKE_DEBOUNCE_MAX_MS = 1500;
 var DEFAULT_TIMEOUT_MS = 8e3;
 var DEFAULT_AUTH_HEADERS = ["Authorization", "X-Automation-Key"];
-var deliveryConfigPath = () => path11.join(stateDir(), "delivery.json");
-var wakeLogPath = () => path11.join(stateDir(), "wake.log");
+var deliveryConfigPath = () => path12.join(stateDir(), "delivery.json");
+var wakeLogPath = () => path12.join(stateDir(), "wake.log");
 function wakeDebounceMs() {
   return envDurationMs("TELEPATHY_WAKE_DEBOUNCE_MS", WAKE_DEBOUNCE_MS);
 }
 function wakeDebounceMaxMs() {
   return Math.max(envDurationMs("TELEPATHY_WAKE_DEBOUNCE_MAX_MS", WAKE_DEBOUNCE_MAX_MS), wakeDebounceMs());
 }
-var wakeDir = () => path11.join(stateDir(), "wake");
-var batchPath = (key) => path11.join(wakeDir(), `${key}.json`);
+var wakeDir = () => path12.join(stateDir(), "wake");
+var batchPath = (key) => path12.join(wakeDir(), `${key}.json`);
 function batchKey(target) {
   const material = JSON.stringify({ url: target.webhook?.url ?? "", command: target.command ?? [] });
   return crypto3.createHash("sha256").update(material).digest("hex").slice(0, 32);
@@ -4204,7 +4224,7 @@ function sleepSync(ms) {
 }
 function withLockSync(fn) {
   ensureDir(wakeDir());
-  const lock = path11.join(wakeDir(), ".lock");
+  const lock = path12.join(wakeDir(), ".lock");
   const start = Date.now();
   for (; ; ) {
     try {
@@ -4232,7 +4252,7 @@ function withLockSync(fn) {
 function pendingItems(items) {
   return items.filter((item) => {
     try {
-      return fs10.existsSync(path11.join(inboxDir(item.peerId), `${item.id}.json`));
+      return fs10.existsSync(path12.join(inboxDir(item.peerId), `${item.id}.json`));
     } catch {
       return false;
     }
@@ -4278,7 +4298,7 @@ async function kick() {
 }
 function listBatches() {
   try {
-    return fs10.readdirSync(wakeDir()).filter((name) => name.endsWith(".json")).map((name) => path11.join(wakeDir(), name));
+    return fs10.readdirSync(wakeDir()).filter((name) => name.endsWith(".json")).map((name) => path12.join(wakeDir(), name));
   } catch {
     return [];
   }
@@ -4359,7 +4379,7 @@ async function postWebhook(target, payload) {
 }
 function runCommand(argv, payload, timeoutMs2) {
   const bin = argv[0];
-  const name = bin ? path11.basename(bin) : "command";
+  const name = bin ? path12.basename(bin) : "command";
   if (!bin) {
     logFailure("command", name, "failed: command is empty", []);
     return Promise.resolve({ ok: false, how: "command", detail: "command is empty" });
@@ -4482,7 +4502,7 @@ function confirmPollMs() {
 var FULL_READ = 32 * 1024 * 1024;
 var TAIL_READ = 4 * 1024 * 1024;
 function hostedTranscript(peer, marker) {
-  const file = path12.join(peerDir(peer.id), "delivery-transcript.jsonl");
+  const file = path13.join(peerDir(peer.id), "delivery-transcript.jsonl");
   if (!fs11.existsSync(file)) return void 0;
   return { located: true, found: fileHas(file, marker) };
 }
@@ -4527,19 +4547,19 @@ function reportedTranscript(peer, marker) {
 }
 function claudeTranscript(peer, marker) {
   if (!peer.sessionId) return { located: false, found: false };
-  const projects = path12.join(claudeConfigDir(), "projects");
+  const projects = path13.join(claudeConfigDir(), "projects");
   const name = `${peer.sessionId}.jsonl`;
   const files2 = /* @__PURE__ */ new Set();
   if (peer.cwd) {
     const slug = peer.cwd.replace(/[^A-Za-z0-9]/g, "-").slice(0, 200);
-    files2.add(path12.join(projects, slug, name));
+    files2.add(path13.join(projects, slug, name));
   }
   if (process.env.CLAUDE_CONFIG_DIR && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
-    files2.add(path12.join(projects, process.env.CLAUDE_CODE_PROJECT_DIR_NAME, name));
+    files2.add(path13.join(projects, process.env.CLAUDE_CODE_PROJECT_DIR_NAME, name));
   }
   try {
     for (const dir of fs11.readdirSync(projects)) {
-      files2.add(path12.join(projects, dir, name));
+      files2.add(path13.join(projects, dir, name));
     }
   } catch {
   }
@@ -4549,16 +4569,16 @@ function claudeTranscript(peer, marker) {
 }
 function codexTranscript(peer, marker) {
   if (!peer.sessionId) return { located: false, found: false };
-  const home2 = peer.codexHome || process.env.CODEX_HOME || path12.join(os6.homedir(), ".codex");
+  const home2 = peer.codexHome || process.env.CODEX_HOME || path13.join(os6.homedir(), ".codex");
   const file = findRollout(home2, peer.sessionId);
   if (!file) return { located: false, found: false };
   return { located: true, found: fileHas(file, marker) };
 }
 function opencodeTranscript(marker) {
-  const xdg = process.env.XDG_DATA_HOME || path12.join(os6.homedir(), ".local", "share");
-  const db = process.env.OPENCODE_DB || path12.join(xdg, "opencode", "opencode.db");
+  const xdg = process.env.XDG_DATA_HOME || path13.join(os6.homedir(), ".local", "share");
+  const db = process.env.OPENCODE_DB || path13.join(xdg, "opencode", "opencode.db");
   const files2 = [db, `${db}-wal`];
-  const legacy = path12.join(xdg, "opencode", "storage");
+  const legacy = path13.join(xdg, "opencode", "storage");
   const existing = files2.filter((file) => fs11.existsSync(file));
   const inDb = existing.some((file) => fileHas(file, marker));
   if (inDb) return { located: true, found: true };
@@ -4571,9 +4591,9 @@ function antigravityTranscript(peer, marker) {
   const recorded2 = readSession(peer.id)?.transcriptPath;
   if (recorded2 && !UNEXPANDED_PATH.test(recorded2)) files2.push(recorded2);
   if (peer.sessionId) {
-    const root = path12.join(os6.homedir(), ".gemini");
+    const root = path13.join(os6.homedir(), ".gemini");
     for (const dir of ["antigravity-cli", "antigravity-ide", "antigravity"]) {
-      files2.push(path12.join(root, dir, "brain", peer.sessionId, ".system_generated", "logs", "transcript.jsonl"));
+      files2.push(path13.join(root, dir, "brain", peer.sessionId, ".system_generated", "logs", "transcript.jsonl"));
     }
   }
   const existing = [...new Set(files2)].filter((file) => fs11.existsSync(file));
@@ -4591,7 +4611,7 @@ function treeHas(dir, marker, depth) {
   }
   for (const name of names) {
     if (name === "node_modules") continue;
-    const file = path12.join(dir, name);
+    const file = path13.join(dir, name);
     let st;
     try {
       st = fs11.statSync(file);
@@ -4657,7 +4677,7 @@ function withdrawPending(peerId2, messageId) {
 }
 function storedMessage(peerId2, messageId) {
   for (const dir of [inboxDir(peerId2), archiveDir(peerId2), withdrawnDir(peerId2)]) {
-    const msg = readJson(path12.join(dir, `${messageId}.json`));
+    const msg = readJson(path13.join(dir, `${messageId}.json`));
     if (msg) return msg;
   }
   return void 0;
@@ -4798,8 +4818,8 @@ function socketFromEnv(env) {
   const token = env.CLAUDE_CODE_MESSAGING_TOKEN;
   return { path: socketPath, ...token ? { token } : {} };
 }
-var socketFile = (id) => path13.join(peerDir(id), "socket.json");
-var listenerFile = (id) => path13.join(peerDir(id), "socket-listener.json");
+var socketFile = (id) => path14.join(peerDir(id), "socket.json");
+var listenerFile = (id) => path14.join(peerDir(id), "socket-listener.json");
 function recordClaudeSocket(id, env = process.env, ownerPid) {
   const sock = socketFromEnv(env);
   if (!sock) return void 0;
@@ -4836,29 +4856,29 @@ function readInbound(file) {
 function managedSettingsDir() {
   if (process.env.TELEPATHY_MANAGED_SETTINGS_DIR) return process.env.TELEPATHY_MANAGED_SETTINGS_DIR;
   if (process.platform === "darwin") return "/Library/Application Support/ClaudeCode";
-  if (process.platform === "win32") return path13.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode");
+  if (process.platform === "win32") return path14.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode");
   return "/etc/claude-code";
 }
 function managedInbound() {
   const dir = managedSettingsDir();
-  let found = readInbound(path13.join(dir, "managed-settings.json"));
+  let found = readInbound(path14.join(dir, "managed-settings.json"));
   let names = [];
   try {
-    names = fs12.readdirSync(path13.join(dir, "managed-settings.d")).filter((name) => name.endsWith(".json") && !name.startsWith(".")).sort();
+    names = fs12.readdirSync(path14.join(dir, "managed-settings.d")).filter((name) => name.endsWith(".json") && !name.startsWith(".")).sort();
   } catch {
   }
   for (const name of names) {
-    const value = readInbound(path13.join(dir, "managed-settings.d", name));
+    const value = readInbound(path14.join(dir, "managed-settings.d", name));
     if (value) found = value;
   }
   return found;
 }
 function crossSessionInbound(peer) {
   const managed2 = managedInbound();
-  const user = readInbound(path13.join(claudeConfigDir(), "settings.json"));
+  const user = readInbound(path14.join(claudeConfigDir(), "settings.json"));
   const higher = managed2 ?? user;
-  const project = peer?.cwd ? readInbound(path13.join(peer.cwd, ".claude", "settings.json")) : void 0;
-  const local = peer?.cwd ? readInbound(path13.join(peer.cwd, ".claude", "settings.local.json")) : void 0;
+  const project = peer?.cwd ? readInbound(path14.join(peer.cwd, ".claude", "settings.json")) : void 0;
+  const local = peer?.cwd ? readInbound(path14.join(peer.cwd, ".claude", "settings.local.json")) : void 0;
   let effective = higher;
   for (const value of [project, local]) {
     if (!value) continue;
@@ -4876,7 +4896,7 @@ async function flushClaudeSocket(id) {
 init_define_TELEPATHY_WEB();
 import { createHash as createHash2 } from "node:crypto";
 import fs17 from "node:fs";
-import path20 from "node:path";
+import path21 from "node:path";
 
 // src/core/listing.ts
 init_define_TELEPATHY_WEB();
@@ -4886,24 +4906,25 @@ init_define_TELEPATHY_WEB();
 import { execFileSync as execFileSync4 } from "node:child_process";
 import fs13 from "node:fs";
 import os7 from "node:os";
-import path14 from "node:path";
+import path15 from "node:path";
+init_moss();
 init_paths();
 init_peers();
 init_proc();
-var offFile = (sessionId) => path14.join(stateDir(), "waiter-off", `${sessionToken(sessionId) ?? "none"}.json`);
+var offFile = (sessionId) => path15.join(stateDir(), "waiter-off", `${sessionToken(sessionId) ?? "none"}.json`);
 var waiterOn = (sessionId) => !!sessionId && !fs13.existsSync(offFile(sessionId));
 function workbuddyConfigDir(env = process.env) {
   const named = env.WORKBUDDY_CONFIG_DIR || env.CODEBUDDY_CONFIG_DIR;
   if (named) return named;
-  return [".workbuddy-ai", ".workbuddy"].map((dir) => path14.join(os7.homedir(), dir)).find((dir) => fs13.existsSync(dir));
+  return [".workbuddy-ai", ".workbuddy"].map((dir) => path15.join(os7.homedir(), dir)).find((dir) => fs13.existsSync(dir));
 }
-var queueReadable = (configDir) => fs13.existsSync(path14.join(configDir, "user-display"));
+var queueReadable = (configDir) => fs13.existsSync(path15.join(configDir, "user-display"));
 function personIsWaiting(configDir, sessionId) {
-  const dir = path14.join(configDir, "user-display");
+  const dir = path15.join(configDir, "user-display");
   if (!queueReadable(configDir)) return true;
   let text;
   try {
-    text = fs13.readFileSync(path14.join(dir, `${sessionId}.json`), "utf8");
+    text = fs13.readFileSync(path15.join(dir, `${sessionId}.json`), "utf8");
   } catch (err) {
     return err.code !== "ENOENT";
   }
@@ -4915,7 +4936,7 @@ function personIsWaiting(configDir, sessionId) {
   }
 }
 function taskKind(configDir, sessionId) {
-  const db = path14.join(configDir, "workbuddy.db");
+  const db = path15.join(configDir, "workbuddy.db");
   if (!/^[0-9a-f-]{36}$/i.test(sessionId) || !fs13.existsSync(db)) return void 0;
   try {
     const row = execFileSync4(
@@ -4930,7 +4951,7 @@ function taskKind(configDir, sessionId) {
     return void 0;
   }
 }
-var notWaitingFile = (id) => path14.join(peerDir(id), "not-waiting.json");
+var notWaitingFile = (id) => path15.join(peerDir(id), "not-waiting.json");
 var noteNotWaiting = (id, why) => writeJsonAtomic(notWaitingFile(id), { why });
 var NOT_WAITING = {
   off: "waiting for messages is turned off in that task (set_waiter)",
@@ -4962,7 +4983,7 @@ function appendedText(file) {
 }
 function waitForMessage({ id, sessionId, agentPid, configDir, transcript, onIdle }) {
   const started = procStart(agentPid);
-  const newLog = appendedText(path14.join(configDir, "logs", "daemon.log"));
+  const newLog = appendedText(path15.join(configDir, "logs", "daemon.log"));
   const newTranscript = appendedText(transcript);
   const pressedStop = () => newLog().split("\n").some((line) => line.includes("conversations:cancelByUser") && line.includes(sessionId)) || newTranscript().includes('"acp-terminal-state"');
   registerListener("workbuddy", agentPid, id);
@@ -4991,7 +5012,7 @@ function waitForMessage({ id, sessionId, agentPid, configDir, transcript, onIdle
     const stopped = () => end({ kind: "stopped" });
     const signals = ["SIGTERM", "SIGINT", "SIGHUP"];
     for (const signal of signals) process.on(signal, stopped);
-    for (const dir of [ensureDir(inboxDir(id)), path14.join(configDir, "user-display")]) {
+    for (const dir of [ensureDir(inboxDir(id)), path15.join(configDir, "user-display")]) {
       try {
         const watcher = fs13.watch(dir, look);
         watcher.on("error", () => watcher.close());
@@ -5009,8 +5030,9 @@ function waitForMessage({ id, sessionId, agentPid, configDir, transcript, onIdle
   });
 }
 function cannotWake(peer) {
-  if (peer.agent !== "workbuddy" || peer.hasListener || fs13.existsSync(path14.join(peerDir(peer.id), "hosted.json"))) return void 0;
-  if (readJson(path14.join(peerDir(peer.id), "status.json"))?.status !== "idle") return void 0;
+  if (peer.agent === "moss") return mossRecord(peer.id)?.asleep;
+  if (peer.agent !== "workbuddy" || peer.hasListener || fs13.existsSync(path15.join(peerDir(peer.id), "hosted.json"))) return void 0;
+  if (readJson(path15.join(peerDir(peer.id), "status.json"))?.status !== "idle") return void 0;
   const why = waiterOn(peer.sessionId) ? readJson(notWaitingFile(peer.id))?.why : "off";
   return NOT_WAITING[why ?? "stopped"] ?? NOT_WAITING.stopped;
 }
@@ -5021,13 +5043,13 @@ init_peers();
 
 // src/core/status.ts
 init_define_TELEPATHY_WEB();
-import path15 from "node:path";
+import path16 from "node:path";
 init_paths();
 init_peers();
 init_proc();
-var OWN_SOURCE = ["claude", "codex", "opencode", "kilo"];
+var OWN_SOURCE = ["claude", "codex", "opencode", "kilo", "moss"];
 var statusFromHooks = (agent) => !OWN_SOURCE.includes(agent);
-var statusFile = (id) => path15.join(peerDir(id), "status.json");
+var statusFile = (id) => path16.join(peerDir(id), "status.json");
 function writeStatus(id, status, now = Date.now()) {
   writeJsonAtomic(statusFile(id), { status, at: new Date(now).toISOString() });
 }
@@ -5038,7 +5060,7 @@ function recorded(id) {
 }
 var CLAUDE_STATUSES = ["busy", "shell", "idle", "waiting"];
 function claudeStatus(pid) {
-  const record2 = readJson(path15.join(claudeConfigDir(), "sessions", `${pid}.json`));
+  const record2 = readJson(path16.join(claudeConfigDir(), "sessions", `${pid}.json`));
   if (typeof record2?.status !== "string" || !CLAUDE_STATUSES.includes(record2.status)) return void 0;
   let status = record2.status;
   if (status === "shell" && shellIsTelepathyMonitorOnly(descendantCommands(pid))) status = "idle";
@@ -5107,7 +5129,7 @@ function codexStatus(peer) {
 function peerStatus(peer) {
   if (peer.agent === "claude") return claudeStatus(peer.pid);
   if (peer.agent === "codex") {
-    const hosted = readJson(path15.join(peerDir(peer.id), "hosted.json"));
+    const hosted = readJson(path16.join(peerDir(peer.id), "hosted.json"));
     const own = typeof hosted?.parent === "string" ? recorded(peer.id) : void 0;
     return own ?? codexStatus(peer);
   }
@@ -5141,18 +5163,18 @@ init_agents();
 import crypto4 from "node:crypto";
 import fs15 from "node:fs";
 import os8 from "node:os";
-import path18 from "node:path";
+import path19 from "node:path";
 
 // src/agent/held.ts
 init_define_TELEPATHY_WEB();
 init_paths();
-import path16 from "node:path";
-var heldDir = (dir) => path16.join(dir, "held");
+import path17 from "node:path";
+var heldDir = (dir) => path17.join(dir, "held");
 var count = 0;
 function hold(dir, body, kind) {
   ensureDir(heldDir(dir));
   const name = `${String(Date.now()).padStart(14, "0")}-${String(++count).padStart(6, "0")}-${process.pid}.json`;
-  const file = path16.join(heldDir(dir), name);
+  const file = path17.join(heldDir(dir), name);
   writeJsonAtomic(file, { body, ...kind ? { kind } : {}, at: (/* @__PURE__ */ new Date()).toISOString() });
   return file;
 }
@@ -5162,11 +5184,11 @@ init_define_TELEPATHY_WEB();
 init_paths();
 init_proc();
 import fs14 from "node:fs";
-import path17 from "node:path";
-var agentsDir = () => path17.join(stateDir(), "agents");
-var specFile = (dir) => path17.join(dir, "spec.json");
-var stateFile = (dir) => path17.join(dir, "state.json");
-var transcriptFile = (dir) => path17.join(dir, "transcript.md");
+import path18 from "node:path";
+var agentsDir = () => path18.join(stateDir(), "agents");
+var specFile = (dir) => path18.join(dir, "spec.json");
+var stateFile = (dir) => path18.join(dir, "state.json");
+var transcriptFile = (dir) => path18.join(dir, "transcript.md");
 var readSpec = (dir) => readJson(specFile(dir));
 var readState = (dir) => readJson(stateFile(dir));
 function hostAlive(state) {
@@ -5183,7 +5205,7 @@ function entriesUnder(root, include) {
     return [];
   }
   return names.flatMap((name) => {
-    const dir = path17.join(root, name);
+    const dir = path18.join(root, name);
     const state = readState(dir);
     if (include && !include(state)) return [];
     const spec = readSpec(dir);
@@ -5210,7 +5232,7 @@ var RATE_MAX_PER_RECIPIENT = 20;
 function socketWaitMs() {
   return envDurationMs("TELEPATHY_SOCKET_WAIT_MS", 1500);
 }
-var sentLogFile = (selfId) => path18.join(peerDir(selfId), "sent-log.json");
+var sentLogFile = (selfId) => path19.join(peerDir(selfId), "sent-log.json");
 function checkRate(selfId, toId, body) {
   const now = Date.now();
   const log = (readJson(sentLogFile(selfId)) ?? []).filter((e) => now - e.at < RATE_WINDOW_MS);
@@ -5230,7 +5252,7 @@ function recordSent(selfId, toId, body) {
   log.push({ to: toId, hash: crypto4.createHash("sha256").update(body).digest("hex").slice(0, 16), at: now });
   writeJsonAtomic(sentLogFile(selfId), log);
 }
-var stillPending = (peerId2, messageId) => fs15.existsSync(path18.join(inboxDir(peerId2), `${messageId}.json`));
+var stillPending = (peerId2, messageId) => fs15.existsSync(path19.join(inboxDir(peerId2), `${messageId}.json`));
 function bodyProblem(body) {
   if (!body.trim()) return "Message is empty.";
   if (body.length > MAX_MESSAGE_CHARS) {
@@ -5279,7 +5301,7 @@ function holdForParent(self, target, body) {
 async function deliverLocal(from, to, body, self, extra = {}) {
   const peers = listPeers().filter((p) => p.id !== self?.id);
   let resolved = resolvePeer(to, peers);
-  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs15.existsSync(path18.join(peerDir(to), "hosted.json")))) {
+  if (from.id === "telepathy-console" && ("error" in resolved || resolved.peer.id !== to || !fs15.existsSync(path19.join(peerDir(to), "hosted.json")))) {
     return { ok: false, error: "The addressed ACP host is no longer available." };
   }
   if ("error" in resolved) {
@@ -5295,7 +5317,7 @@ async function deliverLocal(from, to, body, self, extra = {}) {
   if (limited) return { ok: false, error: limited };
   const senderId = self?.id ?? from.id;
   if (senderId && !extra.kind && hostedParent(senderId) === recipient.address) {
-    writeJsonAtomic(path18.join(peerDir(senderId), "parent-report.json"), { body, at: (/* @__PURE__ */ new Date()).toISOString() });
+    writeJsonAtomic(path19.join(peerDir(senderId), "parent-report.json"), { body, at: (/* @__PURE__ */ new Date()).toISOString() });
     const message2 = {
       id: newMessageId(),
       from,
@@ -5361,7 +5383,7 @@ async function deliverLocal(from, to, body, self, extra = {}) {
   };
 }
 async function routeDelivery(recipient, message) {
-  if (fs15.existsSync(path18.join(peerDir(recipient.id), "hosted.json"))) return routeInbox(recipient, message);
+  if (fs15.existsSync(path19.join(peerDir(recipient.id), "hosted.json"))) return routeInbox(recipient, message);
   if (recipient.agent === "codex") return routeCodex(recipient, message);
   return routeInbox(recipient, message);
 }
@@ -5414,7 +5436,7 @@ function steerLandMs() {
   return envDurationMs("TELEPATHY_CODEX_STEER_LAND_MS", 5e3);
 }
 async function steerCodexTurn(recipient, message) {
-  const home2 = recipient.codexHome || process.env.CODEX_HOME || path18.join(os8.homedir(), ".codex");
+  const home2 = recipient.codexHome || process.env.CODEX_HOME || path19.join(os8.homedir(), ".codex");
   const thread = recipient.sessionId;
   const turn = codexRunningTurn(home2, thread);
   const landed = turn ? rolloutWatch(home2, thread) : void 0;
@@ -5607,32 +5629,32 @@ function open(key, aad, sealed) {
 // src/bridge/client.ts
 init_state();
 var UNREACHABLE = "TELEPATHY_UNREACHABLE";
-var requestAad = (path37, from, to) => `req ${path37} ${from}->${to}`;
-var responseAad = (path37, from, to, nonce) => `res ${path37} ${from}->${to} ${nonce}`;
+var requestAad = (path38, from, to) => `req ${path38} ${from}->${to}`;
+var responseAad = (path38, from, to, nonce) => `res ${path38} ${from}->${to} ${nonce}`;
 var baseUrl = (addr) => `http://${addr}`;
 var REVERSE_ROUTES = ["/v1/peers", "/v1/send", "/v1/agents"];
-async function call(target, path37, body, timeoutMs2, signal) {
+async function call(target, path38, body, timeoutMs2, signal) {
   const self = deviceIdentity();
   const trusted = trustedDevices();
   const key = Object.hasOwn(trusted, target.id) ? trusted[target.id].key : void 0;
   if (!key && target.trust !== "tailscale") throw new Error("this device is not paired with it");
   const wire = { device: self.id, name: self.name };
-  if (key) wire.sealed = seal(key, requestAad(path37, self.id, target.id), body);
+  if (key) wire.sealed = seal(key, requestAad(path38, self.id, target.id), body);
   else wire.body = body;
-  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path37);
+  const reverse = target.reach === "reverse" && REVERSE_ROUTES.includes(path38);
   const timeout = AbortSignal.timeout(timeoutMs2);
-  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path37}`, {
+  const res = await fetch(reverse ? `${baseUrl(`127.0.0.1:${localBridgePort()}`)}/v1/outbox` : `${baseUrl(target.addr)}${path38}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     // The outbox answers a little before this call gives up, so a late answer is an error, not a lost reply.
-    body: JSON.stringify(reverse ? { device: target.id, route: path37, wire, timeoutMs: Math.max(1e3, timeoutMs2 - 500) } : wire),
+    body: JSON.stringify(reverse ? { device: target.id, route: path38, wire, timeoutMs: Math.max(1e3, timeoutMs2 - 500) } : wire),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout
   });
   const reply2 = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (reply2.error) throw Object.assign(new Error(reply2.error), reverse && reply2.unreachable ? { cause: { code: UNREACHABLE } } : {});
   if (key) {
     if (!reply2.sealed || !wire.sealed) throw new Error("the answer was not sealed");
-    return open(key, responseAad(path37, self.id, target.id, wire.sealed.n), reply2.sealed);
+    return open(key, responseAad(path38, self.id, target.id, wire.sealed.n), reply2.sealed);
   }
   return reply2.body;
 }
@@ -5794,8 +5816,8 @@ function shellPaths(command, cwd) {
   for (const m of command.slice(0, 2e3).matchAll(SHELL_WORD_RE)) {
     const word = (m[1] ?? m[2] ?? m[3] ?? "").trim();
     if (!word || word.startsWith("-") || word.includes("$") || word.includes("*") || word === "." || word === "..") continue;
-    if (!path20.isAbsolute(word) && !cwd) continue;
-    const resolved = path20.resolve(cwd ?? "/", word);
+    if (!path21.isAbsolute(word) && !cwd) continue;
+    const resolved = path21.resolve(cwd ?? "/", word);
     if (resolved === cwd || !fs17.existsSync(resolved)) continue;
     found.push(resolved);
     if (found.length >= 8) break;
@@ -5822,8 +5844,8 @@ function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
 }
 function ignored(file) {
-  const parts = file.split(path20.sep);
-  return parts.includes("node_modules") || parts.includes(".git") || file.startsWith(stateDir() + path20.sep);
+  const parts = file.split(path21.sep);
+  return parts.includes("node_modules") || parts.includes(".git") || file.startsWith(stateDir() + path21.sep);
 }
 function touchedFiles(toolName, toolInput2, cwd) {
   const none = { edited: [], read: [] };
@@ -5836,16 +5858,16 @@ function touchedFiles(toolName, toolInput2, cwd) {
   const raw = named.length ? [named[0]] : kind === "edited" ? patchedFiles(input) : SHELL_TOOL_RE.test(toolName) && command ? shellPaths(command, cwd) : [];
   const files2 = [
     ...new Set(
-      raw.map((f) => f.trim()).filter((f) => path20.isAbsolute(f) || cwd).map((f) => path20.resolve(cwd ?? "/", f))
+      raw.map((f) => f.trim()).filter((f) => path21.isAbsolute(f) || cwd).map((f) => path21.resolve(cwd ?? "/", f))
     )
   ].filter((f) => !ignored(f));
   return { ...none, [kind]: files2 };
 }
 var keyOf = (value) => createHash2("sha1").update(value).digest("hex").slice(0, 16);
-var editsDir = (id) => path20.join(peerDir(id), "edits");
+var editsDir = (id) => path21.join(peerDir(id), "edits");
 function recordEdits(selfId, files2, now = Date.now()) {
   for (const file of files2) {
-    writeJsonAtomic(path20.join(editsDir(selfId), `${keyOf(file)}.json`), { file, at: new Date(now).toISOString() });
+    writeJsonAtomic(path21.join(editsDir(selfId), `${keyOf(file)}.json`), { file, at: new Date(now).toISOString() });
   }
 }
 function othersRecentEdits(selfId, now) {
@@ -5865,7 +5887,7 @@ function othersRecentEdits(selfId, now) {
       continue;
     }
     for (const name of files2) {
-      const edit = readJson(path20.join(editsDir(id), name));
+      const edit = readJson(path21.join(editsDir(id), name));
       const at = edit ? Date.parse(edit.at) : Number.NaN;
       if (edit && typeof edit.file === "string" && now - at < EDIT_WINDOW_MS) found.push({ id, edit, at });
     }
@@ -5888,20 +5910,20 @@ function overlapNote(self, files2, cwd, now = Date.now()) {
   if (!files2.length) return void 0;
   const recent = othersRecentEdits(self.id, now);
   if (!recent.length) return void 0;
-  const shownDir = path20.join(peerDir(self.id), "overlaps");
+  const shownDir = path21.join(peerDir(self.id), "overlaps");
   const alive = /* @__PURE__ */ new Map();
   const lines = [];
   for (const file of files2) {
-    const dir = isDirectory(file) ? file : path20.dirname(file);
+    const dir = isDirectory(file) ? file : path21.dirname(file);
     const byPeer = /* @__PURE__ */ new Map();
     for (const r of recent) {
       const same = r.edit.file === file;
-      if (!same && path20.dirname(r.edit.file) !== dir) continue;
+      if (!same && path21.dirname(r.edit.file) !== dir) continue;
       const best = byPeer.get(r.id);
       if (!best || same && best.edit.file !== file || same === (best.edit.file === file) && r.at > best.at) byPeer.set(r.id, r);
     }
     for (const [id, r] of byPeer) {
-      const marker = path20.join(shownDir, `${keyOf(`${id}
+      const marker = path21.join(shownDir, `${keyOf(`${id}
 ${dir}`)}.json`);
       if (fs17.existsSync(marker)) continue;
       if (!alive.has(id)) {
@@ -5910,7 +5932,7 @@ ${dir}`)}.json`);
       }
       const peer = alive.get(id);
       if (!peer) continue;
-      const shown = cwd && r.edit.file.startsWith(cwd + path20.sep) ? path20.relative(cwd, r.edit.file) : r.edit.file;
+      const shown = cwd && r.edit.file.startsWith(cwd + path21.sep) ? path21.relative(cwd, r.edit.file) : r.edit.file;
       lines.push(
         noteTag(
           "overlap",
@@ -5992,15 +6014,15 @@ init_paths();
 init_proc();
 import fs28 from "node:fs";
 import os14 from "node:os";
-import path33 from "node:path";
+import path34 from "node:path";
 var taskHarnesses = () => harnesses().filter((h) => h.acp && h.agent !== "claude").map((h) => h.agent);
-var claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path33.join(os14.homedir(), ".claude");
+var claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path34.join(os14.homedir(), ".claude");
 function claudeHasAgent(name, cwd) {
-  const files2 = [path33.join(claudeDir(), "agents", `${name}.md`), ...cwd ? [path33.join(cwd, ".claude", "agents", `${name}.md`)] : []];
+  const files2 = [path34.join(claudeDir(), "agents", `${name}.md`), ...cwd ? [path34.join(cwd, ".claude", "agents", `${name}.md`)] : []];
   if (files2.some((file) => fs28.existsSync(file))) return true;
   const [plugin] = name.split(":");
   if (plugin === name) return false;
-  const installed = readJson(path33.join(claudeDir(), "plugins", "installed_plugins.json"));
+  const installed = readJson(path34.join(claudeDir(), "plugins", "installed_plugins.json"));
   return Object.keys(installed?.plugins ?? {}).some((key) => key.split("@")[0] === plugin);
 }
 function harnessAgentType(type, cwd) {
@@ -6132,11 +6154,11 @@ var agentAddress = (entry) => readState(entry.dir)?.address ?? `${entry.spec.har
 init_define_TELEPATHY_WEB();
 init_agents();
 import fs29 from "node:fs";
-import path34 from "node:path";
+import path35 from "node:path";
 init_paths();
 init_version();
 init_state();
-var childrenDir = () => path34.join(stateDir(), "agents-elsewhere");
+var childrenDir = () => path35.join(stateDir(), "agents-elsewhere");
 var childAddress = (child) => `${child.address}@${findDevice(child.device)?.slug ?? child.device}`;
 function findRemoteChild(self, name) {
   let q = name.trim().replace(/^["'`]|["'`]$/g, "").toLowerCase();
@@ -6149,13 +6171,13 @@ function findRemoteChild(self, name) {
   } catch {
     return void 0;
   }
-  return names.map((file) => readJson(path34.join(childrenDir(), file))).filter((child) => !!child && child.parentId === self.id && (!device || child.device === device.id)).filter((child) => [child.address, child.slug].some((key) => key.toLowerCase() === q)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  return names.map((file) => readJson(path35.join(childrenDir(), file))).filter((child) => !!child && child.parentId === self.id && (!device || child.device === device.id)).filter((child) => [child.address, child.slug].some((key) => key.toLowerCase() === q)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 }
 
 // src/core/antigravity.ts
 init_define_TELEPATHY_WEB();
 import os15 from "node:os";
-import path35 from "node:path";
+import path36 from "node:path";
 function antigravitySurface(transcriptPath) {
   if (!transcriptPath) return void 0;
   const norm = transcriptPath.replace(/\\/g, "/");
@@ -6166,7 +6188,7 @@ function antigravitySurface(transcriptPath) {
 }
 function expandHomePath(file) {
   if (file === "~") return os15.homedir();
-  if (file.startsWith("~/") || file.startsWith("~\\")) return path35.join(os15.homedir(), file.slice(2));
+  if (file.startsWith("~/") || file.startsWith("~\\")) return path36.join(os15.homedir(), file.slice(2));
   return file;
 }
 
@@ -6204,7 +6226,7 @@ async function readStdin() {
   return raw ? JSON.parse(raw) : {};
 }
 var print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
-var HOST_PROMPT = (id) => path36.join(peerDir(id), "host-prompt.json");
+var HOST_PROMPT = (id) => path37.join(peerDir(id), "host-prompt.json");
 var MESSAGE_MARKER = /telepathy-id:(m-[0-9a-z]+-[0-9a-f]+)/g;
 function promptMessageIds(input) {
   const ids = /* @__PURE__ */ new Set();
@@ -6321,7 +6343,7 @@ function socketOwnsDelivery(selfId) {
 }
 function waiterReminder(agent, agentPid) {
   if (agent !== "claude" || !isStreamJsonClaude(agentPid) || process.env.CLAUDE_CODE_MESSAGING_SOCKET) return void 0;
-  const waiter = `node "${path36.join(path36.dirname(fileURLToPath2(import.meta.url)), "monitor.mjs")}" --agent claude --once`;
+  const waiter = `node "${path37.join(path37.dirname(fileURLToPath2(import.meta.url)), "monitor.mjs")}" --agent claude --once`;
   return noteTag(
     "wake",
     `This session can't run telepathy's monitor, so messages from other agent sessions can't wake it yet. Start the waiter now with your Bash tool in the background (run_in_background: true): ${waiter}. It exits when a message arrives, which wakes you; after handling the message, start it again the same way.`
