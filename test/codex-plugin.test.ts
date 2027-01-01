@@ -62,7 +62,7 @@ async function codex(t: TestContext, options: { installed: string; latest: strin
   /** A session open in the ChatGPT app: a live process telepathy can't approve hooks in. */
   const openSession = (at = new Date()) => {
     const dir = path.join(sb.home, 'peers', `codex-${THREAD}`);
-    const procStart = execFileSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim();
+    const procStart = execFileSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim().replace(/\s+/g, ' ');
     put(path.join(dir, 'session.json'), { pid: process.pid, procStart, sessionId: THREAD, cwd: '/work/shop', codexHome: sb.codexHome, source: 'hook', startedAt: at.toISOString(), updatedAt: at.toISOString() });
     put(path.join(dir, 'owners.json'), [{ pid: process.pid, procStart, at: at.toISOString() }]);
     return dir;
