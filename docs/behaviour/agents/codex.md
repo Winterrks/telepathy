@@ -11,7 +11,7 @@ codex plugin marketplace add Winterrks/telepathy && codex plugin add telepathy@t
 
 Then open `/hooks` in a Codex session and approve telepathy's four hooks (press `t` to trust all), or run
 `telepathy setup`, which approves them through Codex's own app-server API (`hooks/list`, then `config/batchWrite`;
-telepathy never edits `config.toml` itself). Codex 0.166 and later fold the plugin's files into each hook's hash, so
+telepathy reads `config.toml` but never edits it). Codex 0.166 and later fold the plugin's files into each hook's hash, so
 every telepathy update leaves the hooks "modified" and Codex stops running them until they are approved again.
 `telepathy update` and the daily auto-update re-approve the hooks you had approved before; a hook you never approved
 is left for you or `telepathy setup`. When Codex's shared background server is running, the approval goes through it,
@@ -24,10 +24,25 @@ you, so other sessions know why Codex isn't answering; it never answers a prompt
 
 ## Update
 
-Run `codex plugin marketplace upgrade telepathy`, then restart running Codex sessions: the upgrade replaces the folder
-their hooks run from, so until they restart, Codex shows "Hook failed" after tool calls and messages wait for the turn
-to end. Needs Codex CLI 0.149 or newer (tested with 0.161, whose terminal sessions all run in one shared background
-daemon that Codex replaces when it updates; telepathy tells them apart by thread, so a session keeps its address
+Run `telepathy update`; auto-update does the same once a day.
+
+Codex stops running a plugin's hooks as soon as the plugin's files change, until the new files are approved. telepathy
+approves them again after its own update, but a session that is already open takes that only from inside its own
+process. telepathy reaches the sessions in Codex's shared background server (every terminal `codex`), not the ones in
+the ChatGPT app or a `codex --no-daemon`. There, messages would wait for the turn to end until the app restarts. So:
+
+- **Codex stays on the release it has.** A marketplace added as `Winterrks/telepathy` follows the newest commit, and
+  Codex replaces the plugin by itself soon after a release. The first `telepathy update`, `telepathy setup` or
+  auto-update sets it to the installed release's tag (`--ref v…`), which Codex leaves alone. A fork, a local folder or
+  a ref you chose is not changed.
+- **An update waits for open sessions.** While a session in the ChatGPT app or a `--no-daemon` window was used in the
+  last 24 hours, Codex's copy stays as it is and the update says so. Auto-update then looks again every hour. After a
+  week it goes ahead anyway. To update at once, quit the app and run `telepathy update`, or run
+  `telepathy update --force` and restart the app afterwards.
+
+`codex plugin marketplace upgrade telepathy` does nothing once the release is fixed.
+
+Needs Codex CLI 0.149 or newer (tested with 0.161, whose terminal sessions all run in one shared background daemon that Codex replaces when it updates; telepathy tells them apart by thread, so a session keeps its address
 across those updates and across `codex resume`).
 
 ## How it receives

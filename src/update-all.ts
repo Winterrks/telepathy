@@ -6,6 +6,7 @@ import { updateAdapter, updateGlobalCli } from './cli-self-update.ts';
 import { agentLabel } from './core/agents.ts';
 import { harnesses, retiredAdapter, type Harness } from './cli/harnesses.ts';
 import { trustTelepathyCodexHooks } from './core/codex-hooks.ts';
+import { codexUpdateWaits, describeCodexMove, keepCodexVersion, moveCodexPlugin } from './core/codex-plugin.ts';
 import { gatekeeperHold, heldNote } from './core/gatekeeper.ts';
 import { installsInScope, isNewer, type Install, isOpencodeNpmInstall, outsideIsolatedHome } from './core/installs.ts';
 import { installKimiPlugin } from './core/kimi-plugin.ts';
@@ -19,7 +20,7 @@ import { cachedGithubVersion, latestGithubVersion } from './version-check.ts';
 /**
  * Updates telepathy in every agent on this machine that has it installed, each with the agent's own update
  * command:
- *   node update-all.mjs [--dry-run]
+ *   node update-all.mjs [--dry-run] [--force]
  * Unlike the plugin itself, this needs the network: the agents fetch the new version from GitHub. Qwen Code
  * asks to confirm every update of a third-party extension; running this answers yes to such prompts. Running sessions
  * keep the version they started with until they restart.
@@ -36,11 +37,11 @@ const REPO = 'https://github.com/Winterrks/telepathy';
 const OPENCODE_SPEC = `telepathy@git+${REPO}.git`;
 const STEP_TIMEOUT_MS = 180_000;
 
-type Plan = Step[] | 'cache' | 'opencode-npm' | 'kimi';
+type Plan = Step[] | 'cache' | 'opencode-npm' | 'kimi' | 'codex';
 
 /**
  * The commands that update one agent's copy; `cache` for agents that reinstall from a cleared package cache;
- * `opencode-npm` for OpenCode 2's package folder; `kimi` for Kimi Code's managed copy.
+ * `opencode-npm` for OpenCode 2's package folder; `kimi` for Kimi Code's managed copy; `codex` moves its release tag.
  */
 function stepsFor(install: Install): Plan {
   const marketplace = install.marketplace ?? 'telepathy';
@@ -51,7 +52,7 @@ function stepsFor(install: Install): Plan {
         { cmd: 'claude', args: ['plugin', 'update', `telepathy@${marketplace}`] },
       ];
     case 'codex':
-      return [{ cmd: 'codex', args: ['plugin', 'marketplace', 'upgrade', marketplace] }];
+      return 'codex';
     case 'qwen':
       return [{ cmd: 'qwen', args: ['extensions', 'update', 'telepathy'] }];
     case 'copilot':
@@ -175,11 +176,19 @@ async function refreshPackageCache(install: Install, target?: string): Promise<I
 }
 
 /** Update only the detected Telepathy plugin, using the harness's normal installer. */
-export async function updateInstall(install: Install, target?: string): Promise<InstallResult> {
+export async function updateInstall(install: Install, target?: string, force = false): Promise<InstallResult> {
   try {
     const steps = stepsFor(install);
     if (steps === 'cache' || steps === 'opencode-npm') return await refreshPackageCache(install, target);
     if (steps === 'kimi') return await installKimiPlugin({ target });
+    if (steps === 'codex') {
+      const waits = await codexUpdateWaits(install, target ?? 'the newest version', { force });
+      if (waits) {
+        await keepCodexVersion(install, runHarnessCommand);
+        return { ok: true, output: waits, waits };
+      }
+      return await protectPlugin(install, target, () => moveCodexPlugin(install, target, runHarnessCommand));
+    }
     return await protectPlugin(install, target, async () => {
       let result: InstallResult = { ok: true, output: '' };
       for (const step of steps) if (!(result = await runHarnessCommand(step)).ok) break;
@@ -189,10 +198,11 @@ export async function updateInstall(install: Install, target?: string): Promise<
 }
 
 /** How `updateInstall` would update this copy, for `--dry-run`. */
-export function describeUpdate(install: Install): string {
+export function describeUpdate(install: Install, target?: string): string {
   const steps = stepsFor(install);
   if (steps === 'cache') return `stage a fresh package cache and run \`${install.agent} debug config\` to reinstall`;
   if (steps === 'opencode-npm') return `stage a new version alongside existing copies with \`opencode plugin add ${OPENCODE_SPEC}\` to reinstall`;
+  if (steps === 'codex') return describeCodexMove(install, target).map((s) => `\`${s}\``).join(', then ');
   if (steps === 'kimi') return 'download the latest release into ~/.kimi-code/plugins/managed/telepathy, as `/plugins install` does';
   return steps.map((s) => `\`${[s.cmd, ...s.args].join(' ')}\``).join(', then ');
 }
@@ -224,7 +234,7 @@ export async function retrustChangedCodexHooks(say: (line: string) => void): Pro
     say(
       result.via === 'daemon'
         ? `Codex: approved telepathy's ${result.trusted.length} updated hooks again; open Codex sessions picked that up.`
-        : `Codex: approved telepathy's ${result.trusted.length} updated hooks again. Existing sessions keep their original plugin files.`,
+        : `Codex: approved telepathy's ${result.trusted.length} updated hooks again. Codex sessions started from now on use them.`,
     );
   }
   const untrusted = result.left.filter((hook) => hook.trustStatus === 'untrusted').length;
@@ -245,6 +255,8 @@ const lastLine = (text: string) =>
 
 export interface UpdateAllOptions {
   dryRun?: boolean;
+  /** Update Codex's copy even while sessions are open that then get messages late until their app restarts. */
+  force?: boolean;
   /**
    * Receives each line that would have gone to stdout, without a trailing newline.
    * Unset, the script prints exactly as `node update-all.mjs` always has.
@@ -314,6 +326,15 @@ export async function updateWhileLocked(options: UpdateAllOptions, latest?: stri
   return failed ? 1 : 0;
 }
 
+/** Codex refreshes a marketplace that follows main on its own, under open sessions: set it to the release it has. */
+export async function keepCodex(installs: Install[], say: (line: string) => void): Promise<void> {
+  for (const install of installs) {
+    if (install.agent !== 'codex') continue;
+    const kept = await keepCodexVersion(install, runHarnessCommand);
+    if (kept && !kept.ok) say(`Codex: could not keep it at ${install.version}, so Codex may update it by itself (${lastLine(kept.output)})`);
+  }
+}
+
 async function updatePlugins(options: UpdateAllOptions, latest: string | undefined, automatic: boolean): Promise<boolean> {
   const { dryRun, log } = options;
   const say = log ?? ((line: string) => console.log(line));
@@ -321,6 +342,7 @@ async function updatePlugins(options: UpdateAllOptions, latest: string | undefin
   if (automatic && !latest) return false;
   if (automatic && before.every((install) => alreadyCurrent(install, latest))) {
     say(`current ${latest}; ${before.length} install(s)`);
+    await keepCodex(before, say);
     return !before.some((i) => i.agent === 'codex') || retrustChangedCodexHooks(say);
   }
   if (!before.length) {
@@ -334,7 +356,7 @@ async function updatePlugins(options: UpdateAllOptions, latest: string | undefin
         say(`- ${agentLabel(install.agent)}: already current`);
         continue;
       }
-      say(`- ${agentLabel(install.agent)}: ${describeUpdate(install)}`);
+      say(`- ${agentLabel(install.agent)}: ${describeUpdate(install, latest)}`);
     }
     return true;
   }
@@ -344,12 +366,14 @@ async function updatePlugins(options: UpdateAllOptions, latest: string | undefin
   for (const install of before) {
     if (alreadyCurrent(install, latest)) {
       say(`Updating ${agentLabel(install.agent)}… already current`);
+      await keepCodex([install], say);
       continue;
     }
     if (log) log(`Updating ${agentLabel(install.agent)}…`);
     else process.stdout.write(`Updating ${agentLabel(install.agent)}… `);
-    const result = await updateInstall(install, latest);
-    if (result.ok) say('done');
+    const result = await updateInstall(install, latest, options.force);
+    if (result.waits) say(result.waits);
+    else if (result.ok) say('done');
     else {
       say(`failed: ${lastLine(result.output)}`);
       (result.held ? held : failures).push(agentLabel(install.agent));
@@ -397,6 +421,6 @@ function invokedAsUpdateAll(): boolean {
 }
 
 if (invokedAsUpdateAll()) {
-  const code = await updateAll({ dryRun: process.argv.includes('--dry-run') });
+  const code = await updateAll({ dryRun: process.argv.includes('--dry-run'), force: process.argv.includes('--force') });
   if (code !== 0) process.exitCode = code;
 }

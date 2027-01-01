@@ -363,7 +363,7 @@ const SESSION_KEEP_MS = 24 * 60 * 60_000;
 const SERVICE_SESSION_ACTIVE_MS = 12 * 60 * 60_000;
 
 /** When a session last registered or reported a status. */
-function lastActivity(id: string): number {
+export function lastActivity(id: string): number {
   const times = [readSession(id)?.updatedAt, readJson<{ at?: string }>(path.join(peerDir(id), 'status.json'))?.at];
   return Math.max(...times.map((t) => Date.parse(t ?? '')).filter((t) => !Number.isNaN(t)), 0);
 }

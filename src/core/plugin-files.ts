@@ -8,6 +8,8 @@ export interface InstallResult {
   ok: boolean;
   output: string;
   held?: boolean;
+  /** Nothing was changed, and why: it is better done later. Not a failure. */
+  waits?: string;
 }
 
 export const errorText = (err: unknown) => err instanceof Error ? err.message : String(err);

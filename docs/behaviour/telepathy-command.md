@@ -10,7 +10,7 @@ npm install -g telepathy-cli && telepathy setup
 
 ```sh
 telepathy setup [--dry-run]           # install, update, approve hooks and install ACP adapters, everywhere
-telepathy update [--dry-run]          # every installed copy, each with that harness's own updater
+telepathy update [--dry-run] [--force] # every installed copy, each with that harness's own updater
 telepathy status                      # what is installed, and whether GitHub is newer
 telepathy doctor                      # status, plus Node and which harness CLIs are on PATH
 telepathy install [--dry-run] [--only claude,codex]
@@ -72,6 +72,7 @@ sets, is not checked. `telepathy doctor` marks a held program `held by macOS` an
 Auto-update normally checks once a day in a background process. A session-start hook, the MCP server
 or the bridge can start the check. When a trusted bridge advertises a newer version, the local bridge
 can check sooner, up to once an hour for that version. Each device uses its own package sources.
+While Codex's copy waits for open sessions ([Codex](agents/codex.md#update)), the check runs every hour.
 `TELEPATHY_AUTO_UPDATE=0` overrides the config setting. Check `~/.telepathy/auto-update.log` for results.
 
 ## Updating every agent

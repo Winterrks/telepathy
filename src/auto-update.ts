@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codexWaits } from './core/codex-plugin.ts';
 import { configuredEnv, ensureDir, readJson, stateDir, writeJsonAtomic } from './core/paths.ts';
 import { lockUpdates } from './core/update-guard.ts';
 import { updateWhileLocked } from './update-all.ts';
@@ -28,7 +29,8 @@ export function setAutoUpdate(on: boolean): void {
   writeJsonAtomic(file, cfg);
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 const stampFile = () => path.join(stateDir(), 'auto-update.json');
 const logFile = () => path.join(stateDir(), 'auto-update.log');
 
@@ -42,7 +44,7 @@ export function autoUpdateCheckedAt(): string | undefined {
 
 function recentlyChecked(): boolean {
   const at = Date.parse(autoUpdateCheckedAt() ?? '');
-  return Number.isFinite(at) && Date.now() - at < DAY_MS;
+  return Number.isFinite(at) && Date.now() - at < (codexWaits() ? HOUR_MS : DAY_MS);
 }
 
 /** Failures stay off the session's stdout. The log is under `TELEPATHY_HOME`. */
@@ -109,7 +111,7 @@ export async function runAutoUpdate(): Promise<void> {
   }
   try {
     if (!force && recentlyChecked()) {
-      logAutoUpdate('skipped: checked within 24h');
+      logAutoUpdate('skipped: checked recently');
       return;
     }
     if (force) logAutoUpdate('checking now: another device has a newer version');

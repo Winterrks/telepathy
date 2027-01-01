@@ -15,7 +15,7 @@ const HELP = `telepathy ${VERSION}
 
 Usage:
   telepathy setup [--dry-run] [--only a,b] [--no-hooks] [--no-adapters]
-  telepathy update [--dry-run]               Update the global CLI and all installed Telepathy plugins
+  telepathy update [--dry-run] [--force]     Update the global CLI and all installed Telepathy plugins
   telepathy status
   telepathy doctor
   telepathy install [--dry-run] [--only a,b] [--remove-legacy]
@@ -79,8 +79,8 @@ async function main(argv: string[]): Promise<number> {
     return setupCommand(rest);
   }
   if (cmd === 'update') {
-    if (rest.some((arg) => arg !== '--dry-run')) throw new Error('Usage: telepathy update [--dry-run]');
-    return updateAll({ dryRun: rest.includes('--dry-run') });
+    if (rest.some((arg) => arg !== '--dry-run' && arg !== '--force')) throw new Error('Usage: telepathy update [--dry-run] [--force]');
+    return updateAll({ dryRun: rest.includes('--dry-run'), force: rest.includes('--force') });
   }
   if (cmd === 'status' || cmd === 'doctor') {
     const report = await statusReport({ doctor: cmd === 'doctor' });

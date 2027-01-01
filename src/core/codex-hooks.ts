@@ -51,7 +51,7 @@ const timeoutMs = () => {
 };
 
 /** Same guard `runHarnessCommand` applies: a sandboxed test never reaches the real `~/.codex`. */
-function codexBlocked(): string | undefined {
+export function codexBlocked(): string | undefined {
   const blocked = sandboxSpawnBlock('codex');
   if (blocked) return blocked;
   if (inTestSandbox()) {

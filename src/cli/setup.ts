@@ -2,7 +2,7 @@ import { updateAdapter, updateGlobalCli } from '../cli-self-update.ts';
 import { agentLabel, type Agent } from '../core/agents.ts';
 import { describeHookState, trustTelepathyCodexHooks } from '../core/codex-hooks.ts';
 import { installsInScope, isNewer } from '../core/installs.ts';
-import { describeUpdate, latestKnown, replaceRetiredAdapter, runHarnessCommand, updateInstall } from '../update-all.ts';
+import { describeUpdate, keepCodex, latestKnown, replaceRetiredAdapter, runHarnessCommand, updateInstall } from '../update-all.ts';
 import { detectedHarnesses, harnessByAgent, resolvedAcpBin, type Harness } from './harnesses.ts';
 import { alreadyInstalled, describeInstall, enableSidecarIfInScope, installHarness, parseOnly } from './install.ts';
 
@@ -62,12 +62,13 @@ async function setupPlugin(harness: Harness, args: SetupArgs, latest: string | u
       return;
     }
     if (args.dryRun) {
-      report.parts.push(`would update ${own.version} → ${latest}: ${describeUpdate(own)}`);
+      report.parts.push(`would update ${own.version} → ${latest}: ${describeUpdate(own, latest)}`);
       return;
     }
     const result = await updateInstall(own, latest);
     const now = installsInScope().find((install) => install.agent === harness.agent)?.version;
-    if (result.ok) {
+    if (result.waits) report.parts.push(result.waits);
+    else if (result.ok) {
       report.parts.push(`updated ${own.version} → ${now ?? latest}`);
       report.changed = true;
     } else {
@@ -180,7 +181,10 @@ export async function setupCommand(argv: string[]): Promise<number> {
     }
     await setupPlugin(harness, args, latest, claudeCopy, report);
     if (harness.agent === 'claude' && (args.dryRun || installsInScope().some((install) => install.agent === 'claude'))) claudeCopy = true;
-    if (harness.agent === 'codex' && !report.failed) await setupCodexHooks(args, report);
+    if (harness.agent === 'codex' && !report.failed) {
+      if (!args.dryRun) await keepCodex(installsInScope(), (line) => report.parts.push(line));
+      await setupCodexHooks(args, report);
+    }
     await setupAdapter(harness, args, report);
     say(`- ${agentLabel(harness.agent)}: ${report.parts.join('; ')}`);
     todo.push(...report.todo);
