@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { claudeSocketArmed } from './core/claude-socket.ts';
 import { debugLog } from './core/debug.ts';
+import { runsInMoss } from './core/moss.ts';
 import { claimInbox, formatMonitorLine } from './core/messages.ts';
 import { ensureDir, inboxDir, peerDir, readJson } from './core/paths.ts';
 import { isDeliveryOwner, linkedPeerId, peerId, registerListener } from './core/peers.ts';
@@ -33,6 +34,7 @@ if (process.env.CLAUDE_CODE_MESSAGING_SOCKET && (rewake || !once)) {
   process.exit(0);
 }
 const { agent, pid: agentPid } = findAgent(parseAgent(argvFlag(argv, '--agent')));
+if (runsInMoss(agent, agentPid)) process.exit(0); // a session of MOSS's goes by its name there (src/core/moss.ts)
 let id = linkedPeerId(agent, agentPid) ?? peerId(agent, agentPid);
 const listenerFile = () => path.join(peerDir(id), 'listener.json');
 

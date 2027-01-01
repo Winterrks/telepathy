@@ -186,12 +186,6 @@ var SESSION_MARKERS = [
 
 // src/core/moss.ts
 import path3 from "node:path";
-var mossRecordFile = (id) => path3.join(peerDir(id), "moss.json");
-var mossRecord = (id) => readJson(mossRecordFile(id));
-
-// src/core/codex-launch.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import fs3 from "node:fs";
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";
@@ -307,7 +301,14 @@ function descendantPids(root) {
   return out;
 }
 
+// src/core/moss.ts
+var mossRecordFile = (id) => path3.join(peerDir(id), "moss.json");
+var mossRecord = (id) => readJson(mossRecordFile(id));
+var mossEngineFile = () => path3.join(stateDir(), "moss-engine.json");
+
 // src/core/codex-launch.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import fs3 from "node:fs";
 var VALUE_FLAGS = /* @__PURE__ */ new Set([
   "-c",
   "--config",
@@ -643,6 +644,9 @@ function focusSessionOwner(id, pid) {
 function keepSessionName(agent, sessionId, name) {
   return rememberName(agent, sessionId, name);
 }
+function renameSession(agent, sessionId, name) {
+  if (sessionToken(sessionId)) writeJsonAtomic(rememberedFile(agent, sessionId), { name });
+}
 function rememberName(agent, sessionId, generated) {
   const token = sessionToken(sessionId);
   if (!token) return generated;
@@ -890,6 +894,7 @@ function isPeerAlive(peer, now = Date.now()) {
   if (peer.pid <= 1) return false;
   return isStillSameProcess(peer.pid, peer.procStart);
 }
+var untitledMoss = (key) => `session-${nameSuffix("moss", key)}`;
 function readPeer(id) {
   const m = PEER_DIR_RE.exec(id);
   if (!m) return void 0;
@@ -911,6 +916,7 @@ function readPeer(id) {
     cwd ? slugify(path5.basename(cwd)) : "",
     agent === "codex" ? slugify(codexThreadName(codexHome, session?.sessionId) ?? "") : "",
     agent === "moss" ? slugify(mossRecord(id)?.title ?? "") : "",
+    agent === "moss" ? untitledMoss(m[2]) : "",
     stable ? slugify(generated) : ""
   ];
   return {
@@ -998,6 +1004,11 @@ function withdrawEverywhere(peerId2, messageId) {
   if (fs6.existsSync(dest)) return "withdrawn";
   if (sources.some((src) => fs6.existsSync(src))) return "claimed";
   return "missing";
+}
+function refuseMessage(peerId2, messageId, why) {
+  if (withdrawEverywhere(peerId2, messageId) !== "withdrawn") return;
+  const file = path6.join(withdrawnDir(peerId2), `${messageId}.json`);
+  writeJsonAtomic(file, { ...readJson(file), refused: why });
 }
 function pendingMessages(peerId2) {
   let files;
@@ -1119,44 +1130,38 @@ function mossTurn(msg) {
 
 // src/moss/host.ts
 var SESSION_ACTIVE_MS = 12 * 60 * 6e4;
+var USED_STEP_MS = 10 * 6e4;
 var PUMP_MS = 500;
-var SYNC_MS = 6e4;
+var SYNC_MS = 5e3;
 var LIST_MS = 3500;
-var SEND_MS = 26e3;
+var SEND_MS = 11e4;
 var RETRY_MS = 2e3;
-var ASLEEP = {
-  asleep: "its bot is asleep: MOSS can't reach the device that runs it",
-  paused: "its bot is paused in MOSS"
-};
+var REFUSED = /* @__PURE__ */ new Set(["refused", "not_found", "invalid", "computer_offline", "bot_asleep"]);
 var mossPeerId = (session) => sessionPeerId("moss", process.pid, session);
 var failure = (err) => err instanceof Error ? err.message : String(err);
-var statusOf = (s) => s.needsYou && s.needsYou.cards + s.needsYou.questions > 0 ? "waiting" : s.status === "prompting" || s.status === "starting" || s.status === "cancelling" ? "busy" : "idle";
-var ended = (s) => s.status === "stopped" || s.status === "failed" || s.archived === true;
-function residentBot(bot) {
-  return {
-    session: bot.mainSession,
-    peer: mossPeerId(bot.mainSession),
-    bot: bot.id,
-    name: slugify(bot.name) || slugify(bot.id),
-    status: bot.state === "thinking" ? "busy" : "idle",
-    asleep: bot.state === "asleep" || bot.state === "paused" ? ASLEEP[bot.state] : void 0
-  };
-}
-function residentSession(s) {
-  const base = slugify(s.repository?.split("/").pop() ?? "") || slugify(s.title ?? "") || "session";
+var codeOf = (err) => String(err?.code);
+var refusal = (err) => codeOf(err) === "bot_asleep" ? "its bot is paused or asleep: MOSS can't reach a device that runs it" : failure(err).replace(/\s+/g, " ").trim().replace(/\.$/, "").slice(0, 300);
+function residentOf(s) {
+  const slug = slugify(s.name ?? "");
+  const bot = s.kind === "bot";
+  const key = sessionToken(s.id) ?? s.id;
   return {
     session: s.id,
     peer: mossPeerId(s.id),
-    name: `${base}-${nameSuffix("moss", sessionToken(s.id) ?? s.id)}`,
-    title: s.title,
-    status: statusOf(s)
+    kind: s.kind,
+    name: bot ? slug || slugify(s.id) : slug ? `${slug}-${nameSuffix("moss", key)}` : untitledMoss(key),
+    title: bot ? void 0 : s.name,
+    status: s.state === "working" ? "busy" : "idle"
   };
 }
 var MossHost = class {
   #api;
-  #here;
   #residents = /* @__PURE__ */ new Map();
   #known = /* @__PURE__ */ new Map();
+  /** When a session was last in use, as far as telepathy saw. */
+  #used = /* @__PURE__ */ new Map();
+  /** Sessions that wrote through telepathy: a routine's run is listed only then. */
+  #spoke = /* @__PURE__ */ new Set();
   #offs = [];
   #pump;
   #timers = /* @__PURE__ */ new Set();
@@ -1169,18 +1174,23 @@ var MossHost = class {
   #stopped = false;
   constructor(api) {
     this.#api = api;
-    this.#here = api.plugin.computer;
   }
   async start() {
     await this.#hello();
     if (this.#stopped) return;
-    const soon = () => this.#later(200, () => void this.sync());
-    this.#watch(() => this.#api.sessions.watch(soon));
-    this.#watch(() => this.#api.bots.watch(soon, soon));
+    try {
+      const off = this.#api.sessions.watchNames(({ event, session }) => {
+        if (event === "began") this.#used.set(session.id, Date.now());
+        void this.sync();
+      });
+      this.#offs.push(off);
+    } catch (err) {
+      debugLog("moss", `the watch did not open: ${failure(err)}`);
+    }
     await this.sync();
     if (this.#stopped) return;
-    const slow = setInterval(() => void this.sync(), SYNC_MS);
-    this.#offs.push(() => clearInterval(slow));
+    const regular = setInterval(() => void this.sync(), SYNC_MS);
+    this.#offs.push(() => clearInterval(regular));
     this.#pump = setInterval(() => this.#tick(), PUMP_MS);
   }
   stop() {
@@ -1190,6 +1200,7 @@ var MossHost = class {
     for (const timer of this.#timers) clearTimeout(timer);
     for (const r of this.#residents.values()) this.#leave(r.peer);
     this.#residents.clear();
+    fs8.rmSync(mossEngineFile(), { force: true });
   }
   #later(ms, run) {
     const timer = setTimeout(() => {
@@ -1198,18 +1209,15 @@ var MossHost = class {
     }, ms);
     this.#timers.add(timer);
   }
-  #watch(open) {
-    try {
-      this.#offs.push(open());
-    } catch (err) {
-      debugLog("moss", `a watch did not open: ${failure(err)}`);
-    }
-  }
-  /** The sandbox has no `ps`, so the program outside says when this process started: a reused pid is then no peer. */
+  /**
+   * The sandbox has no `ps`, so the program outside says when this process started: a reused pid is then no peer. It
+   * names MOSS's engine too, by which an agent MOSS runs knows that it has its name already (core/moss.ts).
+   */
   async #hello() {
     try {
       const answer = await this.#run(["hello", "--pid", String(process.pid)], { timeoutMs: 1e4 });
       if (typeof answer.start === "string") noteOwnStart(answer.start);
+      if (typeof answer.engine?.pid === "number") writeJsonAtomic(mossEngineFile(), answer.engine);
     } catch (err) {
       debugLog("moss", failure(err));
     }
@@ -1248,45 +1256,41 @@ var MossHost = class {
     return this.#syncing;
   }
   async #syncOnce() {
-    let bots;
-    let sessions;
+    let names;
     try {
-      [bots, sessions] = await Promise.all([this.#api.bots.list(), this.#api.sessions.list()]);
+      names = await this.#api.sessions.names();
     } catch (err) {
       debugLog("moss", `could not list: ${failure(err)}`);
       this.#later(RETRY_MS, () => void this.sync());
       return;
     }
     if (this.#stopped) return;
-    const now = Date.now();
     const next = /* @__PURE__ */ new Map();
-    for (const bot of bots) {
-      const r = residentBot(bot);
-      if (bot.computer !== this.#here) {
-        fs8.rmSync(mossRecordFile(r.peer), { force: true });
-        continue;
-      }
-      if (r.asleep && !mossRecord(r.peer)) continue;
-      next.set(r.session, r);
-    }
-    for (const s of sessions) {
-      if (s.computer !== this.#here || s.listed || ended(s)) continue;
-      if (s.status === "idle" && now - s.updatedAt > SESSION_ACTIVE_MS) continue;
-      next.set(s.id, residentSession(s));
-    }
+    for (const s of names) if (s.state !== "ended" && this.#inUse(s)) next.set(s.id, residentOf(s));
     for (const [session, r] of this.#residents) if (!next.has(session)) this.#leave(r.peer);
     for (const r of next.values()) this.#join(r);
     this.#residents = next;
   }
+  /** MOSS doesn't say when a session was last used, so this is what telepathy saw itself, also before MOSS's last start. */
+  #inUse(s) {
+    if (s.state === "working") this.#used.set(s.id, Date.now());
+    if (s.kind === "bot") return true;
+    if (s.kind === "side-thread") return this.#spoke.has(s.id);
+    const used = this.#used.get(s.id) ?? Date.parse(mossRecord(mossPeerId(s.id))?.usedAt ?? "");
+    return Date.now() - used < SESSION_ACTIVE_MS;
+  }
   #join(r) {
-    const as = JSON.stringify([r.name, r.title, r.status, r.asleep]);
-    if (this.#known.get(r.peer) === as && fs8.existsSync(path9.join(peerDir(r.peer), "hosted.json"))) return;
+    const old = mossRecord(r.peer);
+    const used = this.#used.get(r.session);
+    const keepUse = used !== void 0 && used - (Date.parse(old?.usedAt ?? "") || 0) > USED_STEP_MS;
+    const as = JSON.stringify([r.name, r.title, r.status]);
+    if (!keepUse && old && this.#known.get(r.peer) === as && fs8.existsSync(path9.join(peerDir(r.peer), "hosted.json"))) return;
     try {
-      if (!r.bot) keepSessionName("moss", r.session, r.name);
+      if (r.kind !== "bot" && keepSessionName("moss", r.session, r.name) === untitledMoss(sessionToken(r.session) ?? r.session)) renameSession("moss", r.session, r.name);
       registerSession("moss", process.pid, { sessionId: r.session, source: "plugin" }, r.peer);
       focusSessionOwner(r.peer, process.pid);
-      if (r.bot) registerStableName("moss", r.peer, r.name);
-      writeJsonAtomic(mossRecordFile(r.peer), { ...r.title ? { title: r.title } : {}, ...r.asleep ? { asleep: r.asleep } : {} });
+      if (r.kind === "bot") registerStableName("moss", r.peer, r.name);
+      this.#record(r.peer, { title: r.title, ...used === void 0 ? {} : { usedAt: new Date(used).toISOString() } });
       writeStatus(r.peer, r.status);
       registerListener("moss", process.pid, r.peer);
       writeHosted(r.peer);
@@ -1296,12 +1300,14 @@ var MossHost = class {
       this.#known.delete(r.peer);
     }
   }
-  /** The session ended, moved to another device, or MOSS stops: a sender hears that it is offline. */
+  #record(peer, change) {
+    writeJsonAtomic(mossRecordFile(peer), { ...mossRecord(peer), ...change });
+  }
+  /** The session ended, was unused for long or no longer has the plugin, or MOSS stops: a sender hears that it is offline. */
   #leave(peer) {
     this.#known.delete(peer);
     clearHosted(peer);
     clearListener(peer);
-    if (!this.#stopped) fs8.rmSync(mossRecordFile(peer), { force: true });
     try {
       notePeerExit(peer);
     } catch {
@@ -1316,38 +1322,46 @@ var MossHost = class {
       void this.#handIn(r, waiting).finally(() => this.#delivering.delete(r.peer));
     }
   }
-  /** Whether it can be woken now. Asked before each message: MOSS would start a stopped session again for one. */
-  async #awake(r) {
-    if (r.bot) {
-      const bot = await this.#api.bots.get(r.bot);
-      return bot.computer === this.#here && bot.state !== "asleep" && bot.state !== "paused";
-    }
-    const s = await this.#api.sessions.get(r.session);
-    return s.computer === this.#here && !ended(s);
-  }
   async #handIn(r, messages) {
     for (const msg of messages) {
       if (this.#stopped) return;
       try {
-        if (!await this.#awake(r)) return await this.sync();
+        const now = (await this.#api.sessions.names()).find((s) => s.id === r.session);
+        if (!now || now.state === "ended") return await this.sync();
         if (!pendingMessages(r.peer).some((m) => m.id === msg.id)) continue;
         await this.#api.conversation.send(r.session, mossTurn(msg), { sender: senderLine(msg), id: msg.id });
       } catch (err) {
-        debugLog("moss", `${msg.id} to ${r.peer} was not taken: ${failure(err)}`);
+        debugLog("moss", `${msg.id} to ${r.peer} was not taken: ${codeOf(err)} ${failure(err)}`);
+        if (REFUSED.has(codeOf(err))) {
+          refuseMessage(r.peer, msg.id, refusal(err));
+          continue;
+        }
         this.#retryAt.set(msg.id, Date.now() + RETRY_MS);
-        return await this.sync();
+        return;
       }
       this.#done.add(msg.id);
       this.#retryAt.delete(msg.id);
+      this.#used.set(r.session, Date.now());
       appendTranscript(r.peer, `${messageMarker(msg.id)} handed to MOSS`);
       archiveSettled(r.peer, msg.id);
     }
   }
-  /** The peer a session speaks as: its own, or its bot's for a side thread, whose answers belong in the bot's conversation. */
-  async #speaker(session) {
-    const find = () => session.kind === "side-thread" ? [...this.#residents.values()].find((r) => r.bot !== void 0 && r.bot === session.bot) : this.#residents.get(session.id);
-    if (!find()) await this.sync();
-    return find()?.peer;
+  /**
+   * The peer a session speaks as: its own, or its bot's for a routine's run, whose answers belong in the bot's
+   * conversation. MOSS names a bot's conversation without the bot's id, so that is known once the bot itself was heard;
+   * until then the run speaks for itself.
+   */
+  async #speaker(asker) {
+    if (asker.kind === "side-thread" && asker.bot !== void 0) {
+      const bot = [...this.#residents.values()].find((r2) => r2.kind === "bot" && mossRecord(r2.peer)?.bot === asker.bot);
+      if (bot) return bot.peer;
+    }
+    this.#used.set(asker.id, Date.now());
+    this.#spoke.add(asker.id);
+    if (!this.#residents.has(asker.id)) await this.sync();
+    const r = this.#residents.get(asker.id);
+    if (r?.kind === "bot" && asker.bot !== void 0 && mossRecord(r.peer)?.bot !== asker.bot) this.#record(r.peer, { bot: asker.bot });
+    return r?.peer;
   }
   async list() {
     const fresh = this.#run(["peers"], { timeoutMs: 2e4 }).then((answer) => this.#contacts = Array.isArray(answer.contacts) ? answer.contacts : []);
@@ -1368,7 +1382,7 @@ var MossHost = class {
     try {
       const as = await this.#speaker(args.session);
       if (!as) return { refused: "telepathy doesn't know this session yet; try again in a moment" };
-      const answer = await this.#run(["send", "--as", as, "--to", args.address, "--until", String(until)], { input: args.text, timeoutMs: SEND_MS + 1500 });
+      const answer = await this.#run(["send", "--as", as, "--to", args.address, "--until", String(until)], { input: args.text, timeoutMs: SEND_MS + 5e3 });
       return typeof answer.status === "string" ? { said: answer.status } : { refused: typeof answer.error === "string" ? answer.error : "telepathy gave no reason" };
     } catch (err) {
       return { refused: failure(err) };

@@ -90,6 +90,22 @@ export function withdrawEverywhere(peerId: string, messageId: string): 'withdraw
 }
 
 /**
+ * The recipient's host can't hand this message over, now or later: taken back with why, which the waiting sender
+ * reads (confirm.ts) and is told at once.
+ */
+export function refuseMessage(peerId: string, messageId: string, why: string): void {
+  if (withdrawEverywhere(peerId, messageId) !== 'withdrawn') return;
+  const file = path.join(withdrawnDir(peerId), `${messageId}.json`);
+  writeJsonAtomic(file, { ...readJson<Message>(file), refused: why });
+}
+
+/** Why the recipient's host refused this message, if it did. */
+export function refusalOf(peerId: string, messageId: string): string | undefined {
+  const why = readJson<{ refused?: unknown }>(path.join(withdrawnDir(peerId), `${messageId}.json`))?.refused;
+  return typeof why === 'string' ? why : undefined;
+}
+
+/**
  * Moves every pending inbox message to the archive and returns the ones this call moved.
  * The rename is atomic, so when two consumers race for a message exactly one of them gets it.
  * A withdrawn or expired message is not returned. It stays in `withdrawn/`.

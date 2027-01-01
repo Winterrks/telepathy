@@ -5,7 +5,7 @@ import path from 'node:path';
 import { AGENT_ALTERNATION, type Agent, agentLabel } from './agents.ts';
 import { configuredEnv, ensureDir, inboxDir, peerDir, peersDir, readJson, stateDir, writeJsonAtomic } from './paths.ts';
 import { VERSION } from './version.ts';
-import { mossRecord } from './moss.ts';
+import { mossRecord, runsInMoss } from './moss.ts';
 import { type CodexTuiProc, codexTuiLaunch, codexTuiProcesses, isCodexExecCommand, processCwd } from './codex-launch.ts';
 import { codexThreadLoaded } from './codex-threads.ts';
 import { commandLine, descendantPids, isStillSameProcess, procStart } from './proc.ts';
@@ -211,6 +211,11 @@ export function linkedPeerId(agent: Agent, pid: number): string | undefined {
  */
 export function keepSessionName(agent: Agent, sessionId: string, name: string): string {
   return rememberName(agent, sessionId, name);
+}
+
+/** Gives a session that had only a stand-in name its own. Anything else keeps the name it was first seen with. */
+export function renameSession(agent: Agent, sessionId: string, name: string): void {
+  if (sessionToken(sessionId)) writeJsonAtomic(rememberedFile(agent, sessionId), { name } satisfies RememberedName);
 }
 
 function rememberName(agent: Agent, sessionId: string, generated: string): string {
@@ -642,6 +647,9 @@ export function isPeerAlive(peer: Peer | undefined, now = Date.now()): boolean {
   return isStillSameProcess(peer.pid, peer.procStart);
 }
 
+/** What a MOSS session goes by until it has a title. It stays an alias, for an answer to something it wrote before. */
+export const untitledMoss = (key: string) => `session-${nameSuffix('moss', key)}`;
+
 /** Builds the view of one registered agent process, or undefined when nothing is registered for it. */
 export function readPeer(id: string): Peer | undefined {
   const m = PEER_DIR_RE.exec(id);
@@ -667,6 +675,7 @@ export function readPeer(id: string): Peer | undefined {
     cwd ? slugify(path.basename(cwd)) : '',
     agent === 'codex' ? slugify(codexThreadName(codexHome, session?.sessionId) ?? '') : '',
     agent === 'moss' ? slugify(mossRecord(id)?.title ?? '') : '',
+    agent === 'moss' ? untitledMoss(m[2]) : '',
     stable ? slugify(generated) : '',
   ];
   return {
@@ -716,8 +725,9 @@ export function listPeers(): Peer[] {
       if (!holdsUnread(name) && !keepsSession(peer)) fs.rmSync(peerDir(name), { recursive: true, force: true });
       continue;
     }
-    // A live process whose hook/server hasn't registered yet isn't reachable, but its files stay.
-    if (peer) peers.push(peer);
+    // A live process whose hook/server hasn't registered yet isn't reachable, but its files stay. One of MOSS's own
+    // sessions is listed by its name there, also while the agent in it has an older telepathy.
+    if (peer && !runsInMoss(peer.agent, peer.pid)) peers.push(peer);
   }
   // A Codex daemon pid that names a thread already registered by that thread is a duplicate. A pid with no thread
   // at all is hidden too, unless this process saw the interactive TUI and recorded it as `source: 'process'`

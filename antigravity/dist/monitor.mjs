@@ -2,10 +2,10 @@ import { createRequire as __umCreateRequire } from 'node:module'; const require 
 
 // src/monitor.ts
 import fs6 from "node:fs";
-import path9 from "node:path";
+import path10 from "node:path";
 
 // src/core/claude-socket.ts
-import path6 from "node:path";
+import path7 from "node:path";
 
 // src/core/debug.ts
 import fs2 from "node:fs";
@@ -86,7 +86,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 // src/core/version.ts
-var VERSION = true ? "0.17.2" : "0.0.0-dev";
+var VERSION = true ? "0.18.0" : "0.0.0-dev";
 
 // src/core/installs.ts
 var versionParts = (v) => v.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
@@ -100,10 +100,10 @@ function isNewer(a, b) {
 
 // src/core/messages.ts
 import fs3 from "node:fs";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // src/core/peers.ts
-import path4 from "node:path";
+import path5 from "node:path";
 
 // src/core/agents.ts
 import path3 from "node:path";
@@ -243,6 +243,9 @@ function withoutSessionMarkers(env) {
   return out;
 }
 
+// src/core/moss.ts
+import path4 from "node:path";
+
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";
 var cache;
@@ -302,6 +305,27 @@ function isStillSameProcess(pid, recordedStart) {
   if (!recordedStart) return true;
   if (!listing && cache && Date.now() - cache.at < IDENTITY_MS && cache.table.get(pid)?.start === recordedStart) return true;
   return isSameProcess(pid, recordedStart);
+}
+var argsCache;
+function commandLines(maxAgeMs = 500) {
+  if (argsCache && Date.now() - argsCache.at < maxAgeMs) return argsCache.table;
+  const table = /* @__PURE__ */ new Map();
+  let out = "";
+  try {
+    out = execFileSync(psCommand(), ["-ww", "-Ao", "pid=,args="], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+      maxBuffer: 16 * 1024 * 1024
+    });
+  } catch {
+  }
+  for (const line of out.split("\n")) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!match) continue;
+    table.set(Number(match[1]), match[2].trim());
+  }
+  argsCache = { at: Date.now(), table };
+  return table;
 }
 function psField(pid, field) {
   try {
@@ -363,10 +387,30 @@ function descendantPids(root) {
   return out;
 }
 
+// src/core/moss.ts
+var mossEngineFile = () => path4.join(stateDir(), "moss-engine.json");
+var SHELL = /^-?(?:(?:ba|z|da|fi|tc|c|k)?sh|login|tmux|screen)$/;
+var ACP = /(?:^|[^a-z])acp(?:[^a-z]|$)|\bagent stdio\b/i;
+function runsInMoss(agent2, pid) {
+  if (agent2 === "moss") return false;
+  const engine = readJson(mossEngineFile());
+  if (!engine || typeof engine.pid !== "number" || !isStillSameProcess(engine.pid, engine.start)) return false;
+  const table = processTable();
+  const chain = [];
+  for (let at = table.get(pid); at && at.pid !== engine.pid; at = table.get(at.ppid)) {
+    if (chain.push(at) > 12 || at.ppid <= 1) return false;
+  }
+  if (!chain.length || chain.at(-1)?.ppid !== engine.pid) return false;
+  const lines = commandLines();
+  const args = (p) => lines.get(p.pid) ?? p.comm;
+  if (chain.some((p) => SHELL.test(path4.basename(p.comm))) || !chain.some((p) => ACP.test(args(p)))) return false;
+  return chain.slice(1).every((p) => ACP.test(args(p)) || isAgentProcess(agent2, p.comm, () => args(p)) || args(p).includes(agent2));
+}
+
 // src/core/peers.ts
 var peerId = (agent2, key) => `${agent2}-${key}`;
-var ownersFile = (id2) => path4.join(peerDir(id2), "owners.json");
-var linkFile = (agent2, pid) => path4.join(peerDir(peerId(agent2, pid)), "link.json");
+var ownersFile = (id2) => path5.join(peerDir(id2), "owners.json");
+var linkFile = (agent2, pid) => path5.join(peerDir(peerId(agent2, pid)), "link.json");
 function sessionOwners(id2) {
   const live = (readJson(ownersFile(id2)) ?? []).filter((owner) => isStillSameProcess(owner.pid, owner.procStart));
   if (live.length <= 1) return live;
@@ -388,7 +432,7 @@ var SESSION_KEEP_MS = 24 * 60 * 6e4;
 var SERVICE_SESSION_ACTIVE_MS = 12 * 60 * 6e4;
 function registerListener(agent2, pid, id2 = peerId(agent2, pid)) {
   const record = { pid: process.pid, procStart: procStart(process.pid), startedAt: (/* @__PURE__ */ new Date()).toISOString() };
-  writeJsonAtomic(path4.join(peerDir(id2), "listener.json"), record);
+  writeJsonAtomic(path5.join(peerDir(id2), "listener.json"), record);
 }
 var peerRef = (peer) => `${peer.address} [${peer.id}]`;
 
@@ -403,13 +447,13 @@ var escapeTelepathyTags = (text) => text.replace(/<(\/?telepathy-)/gi, "<\\$1");
 var ARCHIVE_KEEP = 200;
 var MSG_FILE_RE = /^m-[0-9a-z]+-[0-9a-f]+\.json$/;
 function deliveryBlocked(peerId2, msg, now = Date.now()) {
-  if (fs3.existsSync(path5.join(withdrawnDir(peerId2), `${msg.id}.json`))) return true;
+  if (fs3.existsSync(path6.join(withdrawnDir(peerId2), `${msg.id}.json`))) return true;
   return typeof msg.deliverBy === "number" && Number.isFinite(msg.deliverBy) && now >= msg.deliverBy;
 }
 function withdrawEverywhere(peerId2, messageId) {
   const file = `${messageId}.json`;
-  const dest = path5.join(ensureDir(withdrawnDir(peerId2)), file);
-  const sources = [path5.join(inboxDir(peerId2), file), path5.join(archiveDir(peerId2), file)];
+  const dest = path6.join(ensureDir(withdrawnDir(peerId2)), file);
+  const sources = [path6.join(inboxDir(peerId2), file), path6.join(archiveDir(peerId2), file)];
   if (!fs3.existsSync(dest)) {
     for (const src of sources) {
       try {
@@ -440,9 +484,9 @@ function claimInbox(peerId2, skip) {
   for (const file of files) {
     const id2 = file.slice(0, -".json".length);
     if (skip?.has(id2)) continue;
-    const target = path5.join(ensureDir(archiveDir(peerId2)), file);
+    const target = path6.join(ensureDir(archiveDir(peerId2)), file);
     try {
-      fs3.renameSync(path5.join(inboxDir(peerId2), file), target);
+      fs3.renameSync(path6.join(inboxDir(peerId2), file), target);
     } catch {
       continue;
     }
@@ -461,7 +505,7 @@ function pruneArchive(peerId2) {
   try {
     const files = fs3.readdirSync(archiveDir(peerId2)).filter((f) => MSG_FILE_RE.test(f)).sort();
     for (const f of files.slice(0, Math.max(0, files.length - ARCHIVE_KEEP))) {
-      fs3.rmSync(path5.join(archiveDir(peerId2), f), { force: true });
+      fs3.rmSync(path6.join(archiveDir(peerId2), f), { force: true });
     }
   } catch {
   }
@@ -501,7 +545,7 @@ var TAIL_READ = 4 * 1024 * 1024;
 
 // src/core/claude-socket.ts
 var SOCKET_LINE_MAX = 1024 * 1024;
-var listenerFile = (id2) => path6.join(peerDir(id2), "socket-listener.json");
+var listenerFile = (id2) => path7.join(peerDir(id2), "socket-listener.json");
 function claudeSocketArmed(id2) {
   const record = readJson(listenerFile(id2));
   return !!record && isStillSameProcess(record.pid, record.procStart);
@@ -518,12 +562,12 @@ function argvFlag(argv2, name) {
 // src/web/runtime.ts
 import crypto from "node:crypto";
 import fs5 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 
 // src/web/launch.ts
 import { spawn as spawn2 } from "node:child_process";
 import fs4 from "node:fs";
-import path7 from "node:path";
+import path8 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/mcp-env.ts
@@ -582,9 +626,9 @@ function mcpChildEnv(env) {
 }
 
 // src/web/launch.ts
-var webDir = () => path7.join(stateDir(), "web");
-var webFile = () => path7.join(webDir(), "server.json");
-var pauseFile = () => path7.join(webDir(), "paused.json");
+var webDir = () => path8.join(stateDir(), "web");
+var webFile = () => path8.join(webDir(), "server.json");
+var pauseFile = () => path8.join(webDir(), "paused.json");
 var webPaused = () => fs4.existsSync(pauseFile());
 var origin = (host) => `http://127.0.0.1:${host.port}`;
 var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -597,15 +641,15 @@ function needsRefresh(host, automatic) {
   return !automatic && !!host.tracksOwners && VERSION !== "0.0.0-dev" && (!host.version || isNewer(VERSION, host.version));
 }
 function serverArgs() {
-  const here = path7.dirname(fileURLToPath(import.meta.url));
-  for (const file of [path7.join(here, "web.mjs"), path7.join(here, "main.ts")]) {
+  const here = path8.dirname(fileURLToPath(import.meta.url));
+  for (const file of [path8.join(here, "web.mjs"), path8.join(here, "main.ts")]) {
     if (fs4.existsSync(file)) return [file];
   }
-  return [path7.resolve(process.argv[1]), "web-host"];
+  return [path8.resolve(process.argv[1]), "web-host"];
 }
 async function ensureWeb(automatic = false) {
   if (!automatic && webPaused()) fs4.rmSync(pauseFile(), { force: true });
-  const lock = path7.join(ensureDir(webDir()), "launch");
+  const lock = path8.join(ensureDir(webDir()), "launch");
   const deadline = Date.now() + 1e4;
   do {
     if (automatic && webPaused()) return;
@@ -626,7 +670,7 @@ async function ensureWeb(automatic = false) {
       const other = running();
       if (other && !needsRefresh(other, automatic)) return other;
       const node = process.versions.bun ? "node" : process.execPath;
-      const home = path7.resolve(stateDir());
+      const home = path8.resolve(stateDir());
       const env = mcpChildEnv(withoutSessionMarkers(process.env));
       env.TELEPATHY_HOME = home;
       delete env.TELEPATHY_WEB_UPGRADE_PID;
@@ -662,7 +706,7 @@ async function ensureWeb(automatic = false) {
 }
 
 // src/web/runtime.ts
-var ownerDir = () => path8.join(webDir(), "owners");
+var ownerDir = () => path9.join(webDir(), "owners");
 function automaticWebEnabled() {
   return process.env.TELEPATHY_DISABLED !== "1" && !/^(?:0|off|false|no)$/i.test(configuredEnv("TELEPATHY_WEB_AUTOSTART") ?? "");
 }
@@ -671,7 +715,7 @@ function keepWebRunning() {
   if (!automaticWebEnabled()) return () => {
   };
   if (!registration) {
-    const file = path8.join(ownerDir(), `${process.pid}-${crypto.randomUUID()}.json`);
+    const file = path9.join(ownerDir(), `${process.pid}-${crypto.randomUUID()}.json`);
     const owner = { pid: process.pid, start: procStart(process.pid) };
     let launching = false;
     let knownPid;
@@ -739,8 +783,9 @@ if (process.env.CLAUDE_CODE_MESSAGING_SOCKET && (rewake || !once)) {
   process.exit(0);
 }
 var { agent, pid: agentPid } = findAgent(parseAgent(argvFlag(argv, "--agent")));
+if (runsInMoss(agent, agentPid)) process.exit(0);
 var id = linkedPeerId(agent, agentPid) ?? peerId(agent, agentPid);
-var listenerFile2 = () => path9.join(peerDir(id), "listener.json");
+var listenerFile2 = () => path10.join(peerDir(id), "listener.json");
 var draining = false;
 function drain() {
   if (draining) return;

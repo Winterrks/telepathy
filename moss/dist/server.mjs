@@ -27796,7 +27796,7 @@ var SESSION_MARKERS = [
 ];
 
 // src/core/version.ts
-var VERSION = true ? "0.17.2" : "0.0.0-dev";
+var VERSION = true ? "0.18.0" : "0.0.0-dev";
 
 // src/core/peers.ts
 var peerId = (agent, key) => `${agent}-${key}`;

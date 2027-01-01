@@ -1276,20 +1276,7 @@ var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
     init_define_TELEPATHY_WEB();
-    VERSION = true ? "0.17.2" : "0.0.0-dev";
-  }
-});
-
-// src/core/moss.ts
-import path7 from "node:path";
-var mossRecordFile, mossRecord;
-var init_moss = __esm({
-  "src/core/moss.ts"() {
-    "use strict";
-    init_define_TELEPATHY_WEB();
-    init_paths();
-    mossRecordFile = (id) => path7.join(peerDir(id), "moss.json");
-    mossRecord = (id) => readJson(mossRecordFile(id));
+    VERSION = true ? "0.18.0" : "0.0.0-dev";
   }
 });
 
@@ -1504,6 +1491,39 @@ var init_proc = __esm({
     IDENTITY_MS = 3e4;
     commandLine = (pid) => psField(pid, "args");
     isStreamJsonClaude = (pid) => /--input-format[=\s]+stream-json/.test(commandLine(pid) ?? "");
+  }
+});
+
+// src/core/moss.ts
+import path7 from "node:path";
+function runsInMoss(agent, pid) {
+  if (agent === "moss") return false;
+  const engine = readJson(mossEngineFile());
+  if (!engine || typeof engine.pid !== "number" || !isStillSameProcess(engine.pid, engine.start)) return false;
+  const table = processTable();
+  const chain = [];
+  for (let at = table.get(pid); at && at.pid !== engine.pid; at = table.get(at.ppid)) {
+    if (chain.push(at) > 12 || at.ppid <= 1) return false;
+  }
+  if (!chain.length || chain.at(-1)?.ppid !== engine.pid) return false;
+  const lines = commandLines();
+  const args = (p) => lines.get(p.pid) ?? p.comm;
+  if (chain.some((p) => SHELL.test(path7.basename(p.comm))) || !chain.some((p) => ACP.test(args(p)))) return false;
+  return chain.slice(1).every((p) => ACP.test(args(p)) || isAgentProcess(agent, p.comm, () => args(p)) || args(p).includes(agent));
+}
+var mossRecordFile, mossRecord, mossEngineFile, SHELL, ACP;
+var init_moss = __esm({
+  "src/core/moss.ts"() {
+    "use strict";
+    init_define_TELEPATHY_WEB();
+    init_agents();
+    init_paths();
+    init_proc();
+    mossRecordFile = (id) => path7.join(peerDir(id), "moss.json");
+    mossRecord = (id) => readJson(mossRecordFile(id));
+    mossEngineFile = () => path7.join(stateDir(), "moss-engine.json");
+    SHELL = /^-?(?:(?:ba|z|da|fi|tc|c|k)?sh|login|tmux|screen)$/;
+    ACP = /(?:^|[^a-z])acp(?:[^a-z]|$)|\bagent stdio\b/i;
   }
 });
 
@@ -2149,6 +2169,7 @@ function readPeer(id) {
     cwd ? slugify(path9.basename(cwd)) : "",
     agent === "codex" ? slugify(codexThreadName(codexHome2, session?.sessionId) ?? "") : "",
     agent === "moss" ? slugify(mossRecord(id)?.title ?? "") : "",
+    agent === "moss" ? untitledMoss(m[2]) : "",
     stable ? slugify(generated) : ""
   ];
   return {
@@ -2194,7 +2215,7 @@ function listPeers() {
       if (!holdsUnread(name) && !keepsSession(peer)) fs8.rmSync(peerDir(name), { recursive: true, force: true });
       continue;
     }
-    if (peer) peers.push(peer);
+    if (peer && !runsInMoss(peer.agent, peer.pid)) peers.push(peer);
   }
   const threads = new Set(peers.filter(isThreadKeyed).map((p) => p.sessionId));
   const ids = new Set(peers.map((p) => p.id));
@@ -2348,7 +2369,7 @@ function resolvePeer(to, peers) {
     error: `No reachable session matches "${to}". ` + (peers.length ? `Reachable: ${peers.map(peerRef).join(", ")}.` : "No other sessions with telepathy are running.")
   };
 }
-var peerId, sessionKey, sessionPeerId, ownersFile, linkFile, rememberedFile, PEER_DIR_RE, AGENT_PREFIX_RE, REF_RE, defaultCodexHome, claudeConfigDir, HOLD_MS, SESSION_KEEP_MS, SERVICE_SESSION_ACTIVE_MS, sameStableName, nameSuffix, isSessionKeyed, isThreadKeyed, peerRef;
+var peerId, sessionKey, sessionPeerId, ownersFile, linkFile, rememberedFile, PEER_DIR_RE, AGENT_PREFIX_RE, REF_RE, defaultCodexHome, claudeConfigDir, HOLD_MS, SESSION_KEEP_MS, SERVICE_SESSION_ACTIVE_MS, sameStableName, nameSuffix, isSessionKeyed, isThreadKeyed, untitledMoss, peerRef;
 var init_peers = __esm({
   "src/core/peers.ts"() {
     "use strict";
@@ -2381,6 +2402,7 @@ var init_peers = __esm({
       return !!token && peer.id === peerId(peer.agent, token);
     };
     isThreadKeyed = (peer) => peer.agent === "codex" && isSessionKeyed(peer);
+    untitledMoss = (key) => `session-${nameSuffix("moss", key)}`;
     peerRef = (peer) => `${peer.address} [${peer.id}]`;
   }
 });
@@ -5086,6 +5108,10 @@ function withdrawEverywhere(peerId2, messageId) {
   if (sources.some((src) => fs22.existsSync(src))) return "claimed";
   return "missing";
 }
+function refusalOf(peerId2, messageId) {
+  const why = readJson(path25.join(withdrawnDir(peerId2), `${messageId}.json`))?.refused;
+  return typeof why === "string" ? why : void 0;
+}
 function claimInbox(peerId2, skip) {
   let files;
   try {
@@ -6281,7 +6307,8 @@ function storedMessage(peerId2, messageId) {
   }
   return void 0;
 }
-async function untilMarker(peer, marker, budgetMs) {
+async function untilMarker(peer, messageId, budgetMs) {
+  const marker = messageMarker(messageId);
   const deadline = Date.now() + budgetMs;
   const step = confirmPollMs();
   let located = false;
@@ -6289,6 +6316,8 @@ async function untilMarker(peer, marker, budgetMs) {
     const look = inspectTranscript(peer, marker);
     if (look.found) return { kind: "found" };
     located = look.located;
+    const why = refusalOf(peer.id, messageId);
+    if (why !== void 0) return { kind: "refused", why };
     if (!isPeerAlive(peer)) return { kind: "offline" };
     const left = deadline - Date.now();
     if (left <= 0) return { kind: "timeout", located };
@@ -6385,19 +6414,22 @@ async function confirmDelivery(peer, message, routeStatus) {
     return { confirmed: false, status: dedupeSentences(text) };
   };
   if (!UNRECALLABLE.test(routeStatus) && !isPeerAlive(peer)) return fail("offline");
-  const first = await untilMarker(peer, marker, plan.abort);
+  const refused = (why) => ({ confirmed: false, status: `Message failed: ${peerRef(peer)} can't take it: ${why}. Nothing was left in its inbox.` });
+  const first = await untilMarker(peer, message.id, plan.abort);
   if (first.kind === "found") {
     archiveSettled(peer.id, message.id);
     return { confirmed: true, status: delivered };
   }
+  if (first.kind === "refused") return refused(first.why);
   if (first.kind === "offline") return fail("offline");
   retracted = await retract(peer, message.id, routeStatus, deleteBudget());
   const graceMs = plan.deadline === void 0 ? plan.grace : Math.max(0, plan.deadline - Date.now());
-  const second = await untilMarker(peer, marker, graceMs);
+  const second = await untilMarker(peer, message.id, graceMs);
   if (second.kind === "found") {
     archiveSettled(peer.id, message.id);
     return { confirmed: true, status: delivered };
   }
+  if (second.kind === "refused") return refused(second.why);
   if (second.kind === "offline") return fail("offline");
   return fail("unconfirmed", second.located);
 }
@@ -7606,7 +7638,6 @@ function setWaiter(sessionId, on) {
   else writeJsonAtomic(offFile(sessionId), { at: (/* @__PURE__ */ new Date()).toISOString() });
 }
 function cannotWake(peer) {
-  if (peer.agent === "moss") return mossRecord(peer.id)?.asleep;
   if (peer.agent !== "workbuddy" || peer.hasListener || fs32.existsSync(path34.join(peerDir(peer.id), "hosted.json"))) return void 0;
   if (readJson(path34.join(peerDir(peer.id), "status.json"))?.status !== "idle") return void 0;
   const why = waiterOn(peer.sessionId) ? readJson(notWaitingFile(peer.id))?.why : "off";
@@ -7619,7 +7650,6 @@ var init_workbuddy = __esm({
     init_define_TELEPATHY_WEB();
     init_debug();
     init_messages();
-    init_moss();
     init_paths();
     init_peers();
     init_proc();
@@ -7774,10 +7804,7 @@ function launchHint(peer) {
 function deliveryHint(peer) {
   const launch = launchHint(peer);
   if (launch) return launch;
-  if (peer.agent === "moss") {
-    const asleep = cannotWake(peer);
-    return asleep ? `can't be woken: ${asleep}` : void 0;
-  }
+  if (peer.agent === "moss") return void 0;
   if (peer.agent === "copilot") {
     return peer.hasListener ? "the host delivers messages as they arrive" : "sees messages at its next turn";
   }
@@ -34683,21 +34710,30 @@ __export(cli_exports2, {
   mossCommand: () => mossCommand,
   mossContacts: () => mossContacts
 });
+function cannotRead(to) {
+  const target = remoteTarget(to);
+  const device = target && findDevice(target.slug);
+  const old = device ? tooOld(device.version) : void 0;
+  if (old) return `Message failed: ${device?.slug} runs telepathy ${old}, which doesn't know MOSS. Update telepathy there to ${KNOWS_MOSS} or newer.`;
+  const found = device ? void 0 : resolvePeer(to, listPeers());
+  if (!found || "error" in found || !tooOld(found.peer.version)) return void 0;
+  return `Message failed: ${peerRef(found.peer)} runs telepathy ${found.peer.version}, which doesn't know MOSS. Its telepathy needs ${KNOWS_MOSS} or newer, and then a restart of that session.`;
+}
 async function readStdin2() {
   const parts = [];
   for await (const chunk of process.stdin) parts.push(chunk);
   return Buffer.concat(parts).toString("utf8");
 }
-function contactOf(peer, address2, status, hint) {
-  const about = [agentLabel(peer.agent), peer.cwd ? `in ${peer.cwd}` : "", hint ?? ""].filter(Boolean).join(", ");
+function contactOf(peer, address2, status, hint, version3 = peer.version) {
+  const about = [tooOld(version3) ? `can't be written to until its telepathy is ${KNOWS_MOSS}` : "", agentLabel(peer.agent), peer.cwd ? `in ${peer.cwd}` : "", hint ?? ""].filter(Boolean).join(", ");
   return { address: address2, name: peer.name.slice(0, 80), ...status ? { status: status.slice(0, 40) } : {}, about: about.slice(0, 200) };
 }
 function mossContacts() {
   const local = listPeers().filter((p) => p.agent !== "moss");
   const shared = (p) => local.some((other) => other.id !== p.id && other.address === p.address);
   const rows = local.map((p) => contactOf(p, shared(p) ? p.id : p.address, peerStatus(p)?.status, deliveryHint(p)));
-  for (const { peers } of remoteListings()) {
-    for (const { peer, status, delivery } of peers) if (peer.agent !== "moss") rows.push(contactOf(peer, peer.address, status, delivery));
+  for (const { device, peers } of remoteListings()) {
+    for (const { peer, status, delivery } of peers) if (peer.agent !== "moss") rows.push(contactOf(peer, peer.address, status, delivery, device.version));
   }
   return rows.slice(0, CONTACTS_MAX);
 }
@@ -34705,7 +34741,7 @@ async function mossCommand(argv) {
   const [sub, ...rest] = argv;
   const answer = (value2) => console.log(JSON.stringify(value2));
   if (sub === "hello") {
-    answer({ version: VERSION, start: procStart(Number(argvFlag(rest, "--pid"))) });
+    answer({ version: VERSION, start: procStart(Number(argvFlag(rest, "--pid"))), engine: { pid: process.ppid, start: procStart(process.ppid) } });
     return 0;
   }
   if (sub === "peers") {
@@ -34722,9 +34758,10 @@ async function mossCommand(argv) {
       answer({ error: `${as} is not a MOSS session telepathy knows.` });
       return 1;
     }
-    process.env.TELEPATHY_CONFIRM_GRACE_MS ??= "3000";
     beginToolCall(until - confirmAbortMs() - confirmGraceMs());
-    const result = await sendMessage(self2, to, await readStdin2());
+    const body = await readStdin2();
+    const unread = cannotRead(to);
+    const result = unread ? { ok: false, error: unread } : await sendMessage(self2, to, body);
     answer(result.ok ? { status: result.status } : { error: result.error });
     return result.ok ? 0 : 1;
   }
@@ -34737,7 +34774,7 @@ async function mossCommand(argv) {
 ${HELP2}`);
   return 1;
 }
-var HELP2, CONTACTS_MAX;
+var HELP2, KNOWS_MOSS, tooOld, CONTACTS_MAX;
 var init_cli2 = __esm({
   "src/moss/cli.ts"() {
     "use strict";
@@ -34747,6 +34784,7 @@ var init_cli2 = __esm({
     init_confirm();
     init_deliver();
     init_listing();
+    init_installs();
     init_peers();
     init_proc();
     init_status();
@@ -34759,6 +34797,8 @@ var init_cli2 = __esm({
   telepathy moss send --as <moss peer> --to <address> --until <epoch ms>   (the message on stdin)
 
 Each prints one JSON object.`;
+    KNOWS_MOSS = "0.18.0";
+    tooOld = (version3) => version3 !== void 0 && /^\d+\.\d+\.\d+$/.test(version3) && isNewer(KNOWS_MOSS, version3) ? version3 : void 0;
     CONTACTS_MAX = 100;
   }
 });
@@ -45650,6 +45690,7 @@ async function startMcpServer() {
   const argv = process.argv.slice(2);
   const flag2 = (name) => argvFlag(argv, name);
   const { agent, pid: agentPid } = findAgent(parseAgent(flag2("--agent")));
+  if (runsInMoss(agent, agentPid)) return;
   const hostsManySessions = agent === "codex" || agent === "workbuddy";
   function sessionCwd() {
     const cwd = process.cwd();
@@ -46019,6 +46060,7 @@ var init_server2 = __esm({
     init_codex_queue();
     init_confirm();
     init_debug();
+    init_moss();
     init_setup2();
     init_guide();
     init_claude_socket();

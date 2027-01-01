@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { findRollout } from './codex-activity.ts';
 import { deleteFromCodexQueue } from './codex-queue.ts';
-import { archiveSettled, messageMarker, type Message, withdrawEverywhere } from './messages.ts';
+import { archiveSettled, messageMarker, type Message, refusalOf, withdrawEverywhere } from './messages.ts';
 import { archiveDir, configuredEnv, envDurationMs, inboxDir, peerDir, readJson, withdrawnDir } from './paths.ts';
 import { claudeConfigDir, copilotEventsFile, isPeerAlive, notePeerExit, type Peer, peerRef, readSession } from './peers.ts';
 import { cancelWake } from './wake.ts';
@@ -311,9 +311,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How long a confirm-path queue delete may block. It runs before the grace period, not after it. */
 const CONFIRM_QUEUE_DELETE_MS = 2_000;
 
-type WaitStop = { kind: 'found' } | { kind: 'offline' } | { kind: 'timeout'; located: boolean };
+type WaitStop = { kind: 'found' } | { kind: 'offline' } | { kind: 'refused'; why: string } | { kind: 'timeout'; located: boolean };
 
-async function untilMarker(peer: Peer, marker: string, budgetMs: number): Promise<WaitStop> {
+async function untilMarker(peer: Peer, messageId: string, budgetMs: number): Promise<WaitStop> {
+  const marker = messageMarker(messageId);
   const deadline = Date.now() + budgetMs;
   const step = confirmPollMs();
   let located = false;
@@ -321,6 +322,8 @@ async function untilMarker(peer: Peer, marker: string, budgetMs: number): Promis
     const look = inspectTranscript(peer, marker);
     if (look.found) return { kind: 'found' };
     located = look.located;
+    const why = refusalOf(peer.id, messageId);
+    if (why !== undefined) return { kind: 'refused', why };
     if (!isPeerAlive(peer)) return { kind: 'offline' };
     const left = deadline - Date.now();
     if (left <= 0) return { kind: 'timeout', located };
@@ -488,21 +491,24 @@ export async function confirmDelivery(peer: Peer, message: Message, routeStatus:
 
   // A held socket copy can still show up after the process looks gone, so that wait runs below.
   if (!UNRECALLABLE.test(routeStatus) && !isPeerAlive(peer)) return fail('offline');
-  const first = await untilMarker(peer, marker, plan.abort);
+  const refused = (why: string): ConfirmOutcome => ({ confirmed: false, status: `Message failed: ${peerRef(peer)} can't take it: ${why}. Nothing was left in its inbox.` });
+  const first = await untilMarker(peer, message.id, plan.abort);
   if (first.kind === 'found') {
     archiveSettled(peer.id, message.id);
     return { confirmed: true, status: delivered };
   }
+  if (first.kind === 'refused') return refused(first.why);
   if (first.kind === 'offline') return fail('offline');
 
   // Withdraw before the grace period, including the queue delete, so the grace poll is the last wait.
   retracted = await retract(peer, message.id, routeStatus, deleteBudget());
   const graceMs = plan.deadline === undefined ? plan.grace : Math.max(0, plan.deadline - Date.now());
-  const second = await untilMarker(peer, marker, graceMs);
+  const second = await untilMarker(peer, message.id, graceMs);
   if (second.kind === 'found') {
     archiveSettled(peer.id, message.id);
     return { confirmed: true, status: delivered };
   }
+  if (second.kind === 'refused') return refused(second.why);
   if (second.kind === 'offline') return fail('offline');
   return fail('unconfirmed', second.located);
 }

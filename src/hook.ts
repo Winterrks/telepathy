@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { claudeSocketArmed, crossSessionInbound, readClaudeSocket, recordClaudeSocket } from './core/claude-socket.ts';
 import { withdrawFromCodexQueue } from './core/codex-queue.ts';
 import { debugLog } from './core/debug.ts';
+import { runsInMoss } from './core/moss.ts';
 import { trackTouchedFiles } from './core/edits.ts';
 import { beginToolCall, endToolCall } from './core/confirm.ts';
 import { sendMessage } from './core/deliver.ts';
@@ -648,6 +649,7 @@ async function main(): Promise<void> {
   const [action, event] = argv.filter((_, i) => agentIndex < 0 || (i !== agentIndex && i !== agentIndex + 1));
   const input = await readStdin();
   const { agent, pid: agentPid } = findAgent(parseAgent(argvFlag(argv, '--agent')));
+  if (runsInMoss(agent, agentPid)) return; // a session of MOSS's goes by its name there (src/core/moss.ts)
   debugLog('hook', `${agent} ${action}${event ? ` ${event}` : ''} (agent pid ${agentPid})`);
 
   if (action === 'session-start') sessionStart(agent, agentPid, input);

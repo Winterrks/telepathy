@@ -619,16 +619,10 @@ function withoutSessionMarkers(env) {
 }
 
 // src/core/version.ts
-var VERSION = true ? "0.17.2" : "0.0.0-dev";
+var VERSION = true ? "0.18.0" : "0.0.0-dev";
 
 // src/core/moss.ts
 import path4 from "node:path";
-var mossRecordFile = (id) => path4.join(peerDir(id), "moss.json");
-var mossRecord = (id) => readJson(mossRecordFile(id));
-
-// src/core/codex-launch.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import fs3 from "node:fs";
 
 // src/core/proc.ts
 import { execFileSync } from "node:child_process";
@@ -798,7 +792,31 @@ function resolveCopilotPid(spawnedPid) {
   return best;
 }
 
+// src/core/moss.ts
+var mossRecordFile = (id) => path4.join(peerDir(id), "moss.json");
+var mossRecord = (id) => readJson(mossRecordFile(id));
+var mossEngineFile = () => path4.join(stateDir(), "moss-engine.json");
+var SHELL = /^-?(?:(?:ba|z|da|fi|tc|c|k)?sh|login|tmux|screen)$/;
+var ACP = /(?:^|[^a-z])acp(?:[^a-z]|$)|\bagent stdio\b/i;
+function runsInMoss(agent, pid) {
+  if (agent === "moss") return false;
+  const engine = readJson(mossEngineFile());
+  if (!engine || typeof engine.pid !== "number" || !isStillSameProcess(engine.pid, engine.start)) return false;
+  const table = processTable();
+  const chain = [];
+  for (let at = table.get(pid); at && at.pid !== engine.pid; at = table.get(at.ppid)) {
+    if (chain.push(at) > 12 || at.ppid <= 1) return false;
+  }
+  if (!chain.length || chain.at(-1)?.ppid !== engine.pid) return false;
+  const lines = commandLines();
+  const args = (p) => lines.get(p.pid) ?? p.comm;
+  if (chain.some((p) => SHELL.test(path4.basename(p.comm))) || !chain.some((p) => ACP.test(args(p)))) return false;
+  return chain.slice(1).every((p) => ACP.test(args(p)) || isAgentProcess(agent, p.comm, () => args(p)) || args(p).includes(agent));
+}
+
 // src/core/codex-launch.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import fs3 from "node:fs";
 var VALUE_FLAGS = /* @__PURE__ */ new Set([
   "-c",
   "--config",
@@ -1395,6 +1413,7 @@ function isPeerAlive(peer, now2 = Date.now()) {
   if (peer.pid <= 1) return false;
   return isStillSameProcess(peer.pid, peer.procStart);
 }
+var untitledMoss = (key) => `session-${nameSuffix("moss", key)}`;
 function readPeer(id) {
   const m = PEER_DIR_RE.exec(id);
   if (!m) return void 0;
@@ -1416,6 +1435,7 @@ function readPeer(id) {
     cwd ? slugify(path6.basename(cwd)) : "",
     agent === "codex" ? slugify(codexThreadName(codexHome, session?.sessionId) ?? "") : "",
     agent === "moss" ? slugify(mossRecord(id)?.title ?? "") : "",
+    agent === "moss" ? untitledMoss(m[2]) : "",
     stable ? slugify(generated) : ""
   ];
   return {
@@ -1461,7 +1481,7 @@ function listPeers() {
       if (!holdsUnread(name) && !keepsSession(peer)) fs5.rmSync(peerDir(name), { recursive: true, force: true });
       continue;
     }
-    if (peer) peers.push(peer);
+    if (peer && !runsInMoss(peer.agent, peer.pid)) peers.push(peer);
   }
   const threads = new Set(peers.filter(isThreadKeyed).map((p) => p.sessionId));
   const ids = new Set(peers.map((p) => p.id));
@@ -2065,6 +2085,10 @@ function withdrawEverywhere(peerId2, messageId) {
   if (fs9.existsSync(dest)) return "withdrawn";
   if (sources.some((src) => fs9.existsSync(src))) return "claimed";
   return "missing";
+}
+function refusalOf(peerId2, messageId) {
+  const why = readJson(path11.join(withdrawnDir(peerId2), `${messageId}.json`))?.refused;
+  return typeof why === "string" ? why : void 0;
 }
 function pendingMessages(peerId2) {
   let files;
@@ -2824,7 +2848,8 @@ function storedMessage(peerId2, messageId) {
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var CONFIRM_QUEUE_DELETE_MS = 2e3;
-async function untilMarker(peer, marker, budgetMs) {
+async function untilMarker(peer, messageId, budgetMs) {
+  const marker = messageMarker(messageId);
   const deadline = Date.now() + budgetMs;
   const step = confirmPollMs();
   let located = false;
@@ -2832,6 +2857,8 @@ async function untilMarker(peer, marker, budgetMs) {
     const look = inspectTranscript(peer, marker);
     if (look.found) return { kind: "found" };
     located = look.located;
+    const why = refusalOf(peer.id, messageId);
+    if (why !== void 0) return { kind: "refused", why };
     if (!isPeerAlive(peer)) return { kind: "offline" };
     const left = deadline - Date.now();
     if (left <= 0) return { kind: "timeout", located };
@@ -2929,19 +2956,22 @@ async function confirmDelivery(peer, message, routeStatus) {
     return { confirmed: false, status: dedupeSentences(text) };
   };
   if (!UNRECALLABLE.test(routeStatus) && !isPeerAlive(peer)) return fail("offline");
-  const first = await untilMarker(peer, marker, plan.abort);
+  const refused = (why) => ({ confirmed: false, status: `Message failed: ${peerRef(peer)} can't take it: ${why}. Nothing was left in its inbox.` });
+  const first = await untilMarker(peer, message.id, plan.abort);
   if (first.kind === "found") {
     archiveSettled(peer.id, message.id);
     return { confirmed: true, status: delivered };
   }
+  if (first.kind === "refused") return refused(first.why);
   if (first.kind === "offline") return fail("offline");
   retracted = await retract(peer, message.id, routeStatus, deleteBudget());
   const graceMs = plan.deadline === void 0 ? plan.grace : Math.max(0, plan.deadline - Date.now());
-  const second = await untilMarker(peer, marker, graceMs);
+  const second = await untilMarker(peer, message.id, graceMs);
   if (second.kind === "found") {
     archiveSettled(peer.id, message.id);
     return { confirmed: true, status: delivered };
   }
+  if (second.kind === "refused") return refused(second.why);
   if (second.kind === "offline") return fail("offline");
   return fail("unconfirmed", second.located);
 }
@@ -4410,7 +4440,6 @@ var NOT_WAITING = {
   unreadable: "this WorkBuddy version keeps what its user types somewhere else, so telepathy doesn't wait there"
 };
 function cannotWake(peer) {
-  if (peer.agent === "moss") return mossRecord(peer.id)?.asleep;
   if (peer.agent !== "workbuddy" || peer.hasListener || fs19.existsSync(path21.join(peerDir(peer.id), "hosted.json"))) return void 0;
   if (readJson(path21.join(peerDir(peer.id), "status.json"))?.status !== "idle") return void 0;
   const why = waiterOn(peer.sessionId) ? readJson(notWaitingFile(peer.id))?.why : "off";

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { debugLog } from '../core/debug.ts';
-import { archiveSettled, messageMarker, type Message, pendingMessages } from '../core/messages.ts';
-import { mossRecord, mossRecordFile } from '../core/moss.ts';
+import { archiveSettled, messageMarker, type Message, pendingMessages, refuseMessage } from '../core/messages.ts';
+import { type MossEngine, mossEngineFile, type MossRecord, mossRecord, mossRecordFile } from '../core/moss.ts';
 import { peerDir, writeJsonAtomic } from '../core/paths.ts';
 import {
   clearListener,
@@ -13,14 +13,16 @@ import {
   registerListener,
   registerSession,
   registerStableName,
+  renameSession,
   sessionPeerId,
   sessionToken,
   slugify,
+  untitledMoss,
 } from '../core/peers.ts';
 import { noteOwnStart } from '../core/proc.ts';
 import { type PeerStatus, writeStatus } from '../core/status.ts';
 import { appendTranscript, clearHosted, writeHosted } from '../headless/peer.ts';
-import type { BotView, Contact, ContactAsker, MossApi, OutsideRun, SessionView } from './api.ts';
+import type { Contact, ContactAsker, MossApi, OutsideRun, SessionKind, SessionName } from './api.ts';
 import { mossTurn, senderLine } from './turn.ts';
 
 /**
@@ -34,65 +36,61 @@ import { mossTurn, senderLine } from './turn.ts';
 
 /** A session nobody used for this long isn't listed, as with OpenCode's (core/peers.ts). A bot always is. */
 const SESSION_ACTIVE_MS = 12 * 60 * 60_000;
+/** How much older a kept time of use may be than the real one. */
+const USED_STEP_MS = 10 * 60_000;
 const PUMP_MS = 500;
-const SYNC_MS = 60_000;
-/** MOSS waits 4 s for a list and 30 s for a send. */
+const SYNC_MS = 5_000;
+/** MOSS waits 4 s for a list and 120 s for a send, which leaves telepathy its usual 110. */
 const LIST_MS = 3_500;
-const SEND_MS = 26_000;
+const SEND_MS = 110_000;
 const RETRY_MS = 2_000;
 
-const ASLEEP: Record<'asleep' | 'paused', string> = {
-  asleep: "its bot is asleep: MOSS can't reach the device that runs it",
-  paused: 'its bot is paused in MOSS',
-};
+/** What `conversation.send` answers when asking again changes nothing. Anything else may pass, so it is tried again. */
+const REFUSED = new Set(['refused', 'not_found', 'invalid', 'computer_offline', 'bot_asleep']);
 
 /** A bot or session living on this device, as telepathy lists it. */
 interface Resident {
   session: string;
   peer: string;
-  bot?: string;
+  kind: SessionKind;
   name: string;
   title?: string;
   status: PeerStatus;
-  asleep?: string;
 }
 
 export const mossPeerId = (session: string) => sessionPeerId('moss', process.pid, session);
 
 const failure = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const codeOf = (err: unknown) => String((err as { code?: unknown } | undefined)?.code);
 
-const statusOf = (s: Pick<SessionView, 'status' | 'needsYou'>): PeerStatus =>
-  s.needsYou && s.needsYou.cards + s.needsYou.questions > 0 ? 'waiting' : s.status === 'prompting' || s.status === 'starting' || s.status === 'cancelling' ? 'busy' : 'idle';
+/** Why MOSS didn't take a message, as its sender reads it. */
+const refusal = (err: unknown) =>
+  codeOf(err) === 'bot_asleep'
+    ? "its bot is paused or asleep: MOSS can't reach a device that runs it"
+    : failure(err).replace(/\s+/g, ' ').trim().replace(/\.$/, '').slice(0, 300);
 
-const ended = (s: SessionView) => s.status === 'stopped' || s.status === 'failed' || s.archived === true;
-
-function residentBot(bot: BotView): Resident {
-  return {
-    session: bot.mainSession,
-    peer: mossPeerId(bot.mainSession),
-    bot: bot.id,
-    name: slugify(bot.name) || slugify(bot.id),
-    status: bot.state === 'thinking' ? 'busy' : 'idle',
-    asleep: bot.state === 'asleep' || bot.state === 'paused' ? ASLEEP[bot.state] : undefined,
-  };
-}
-
-function residentSession(s: SessionView): Resident {
-  const base = slugify(s.repository?.split('/').pop() ?? '') || slugify(s.title ?? '') || 'session';
+function residentOf(s: SessionName): Resident {
+  const slug = slugify(s.name ?? '');
+  const bot = s.kind === 'bot';
+  const key = sessionToken(s.id) ?? s.id;
   return {
     session: s.id,
     peer: mossPeerId(s.id),
-    name: `${base}-${nameSuffix('moss', sessionToken(s.id) ?? s.id)}`,
-    title: s.title,
-    status: statusOf(s),
+    kind: s.kind,
+    name: bot ? slug || slugify(s.id) : slug ? `${slug}-${nameSuffix('moss', key)}` : untitledMoss(key),
+    title: bot ? undefined : s.name,
+    status: s.state === 'working' ? 'busy' : 'idle',
   };
 }
 
 export class MossHost {
   readonly #api: MossApi;
-  readonly #here: string;
   #residents = new Map<string, Resident>();
   #known = new Map<string, string>();
+  /** When a session was last in use, as far as telepathy saw. */
+  #used = new Map<string, number>();
+  /** Sessions that wrote through telepathy: a routine's run is listed only then. */
+  #spoke = new Set<string>();
   #offs: (() => void)[] = [];
   #pump?: ReturnType<typeof setInterval>;
   #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -106,19 +104,24 @@ export class MossHost {
 
   constructor(api: MossApi) {
     this.#api = api;
-    this.#here = api.plugin.computer;
   }
 
   async start(): Promise<void> {
     await this.#hello();
     if (this.#stopped) return;
-    const soon = () => this.#later(200, () => void this.sync());
-    this.#watch(() => this.#api.sessions.watch(soon));
-    this.#watch(() => this.#api.bots.watch(soon, soon));
+    try {
+      const off = this.#api.sessions.watchNames(({ event, session }) => {
+        if (event === 'began') this.#used.set(session.id, Date.now());
+        void this.sync();
+      });
+      this.#offs.push(off);
+    } catch (err) {
+      debugLog('moss', `the watch did not open: ${failure(err)}`); // the regular sync still notices changes
+    }
     await this.sync();
     if (this.#stopped) return;
-    const slow = setInterval(() => void this.sync(), SYNC_MS);
-    this.#offs.push(() => clearInterval(slow));
+    const regular = setInterval(() => void this.sync(), SYNC_MS);
+    this.#offs.push(() => clearInterval(regular));
     this.#pump = setInterval(() => this.#tick(), PUMP_MS);
   }
 
@@ -129,6 +132,7 @@ export class MossHost {
     for (const timer of this.#timers) clearTimeout(timer);
     for (const r of this.#residents.values()) this.#leave(r.peer);
     this.#residents.clear();
+    fs.rmSync(mossEngineFile(), { force: true });
   }
 
   #later(ms: number, run: () => void): void {
@@ -139,19 +143,15 @@ export class MossHost {
     this.#timers.add(timer);
   }
 
-  #watch(open: () => () => void): void {
-    try {
-      this.#offs.push(open());
-    } catch (err) {
-      debugLog('moss', `a watch did not open: ${failure(err)}`); // the slow sync still notices changes
-    }
-  }
-
-  /** The sandbox has no `ps`, so the program outside says when this process started: a reused pid is then no peer. */
+  /**
+   * The sandbox has no `ps`, so the program outside says when this process started: a reused pid is then no peer. It
+   * names MOSS's engine too, by which an agent MOSS runs knows that it has its name already (core/moss.ts).
+   */
   async #hello(): Promise<void> {
     try {
       const answer = await this.#run(['hello', '--pid', String(process.pid)], { timeoutMs: 10_000 });
       if (typeof answer.start === 'string') noteOwnStart(answer.start);
+      if (typeof (answer.engine as MossEngine | undefined)?.pid === 'number') writeJsonAtomic(mossEngineFile(), answer.engine);
     } catch (err) {
       debugLog('moss', failure(err)); // receiving works without it; a send says what is wrong
     }
@@ -194,48 +194,44 @@ export class MossHost {
   }
 
   async #syncOnce(): Promise<void> {
-    let bots: BotView[];
-    let sessions: SessionView[];
+    let names: SessionName[];
     try {
-      [bots, sessions] = await Promise.all([this.#api.bots.list(), this.#api.sessions.list()]);
+      names = await this.#api.sessions.names();
     } catch (err) {
       debugLog('moss', `could not list: ${failure(err)}`); // MOSS may still be starting
       this.#later(RETRY_MS, () => void this.sync());
       return;
     }
     if (this.#stopped) return;
-    const now = Date.now();
     const next = new Map<string, Resident>();
-    for (const bot of bots) {
-      const r = residentBot(bot);
-      if (bot.computer !== this.#here) {
-        fs.rmSync(mossRecordFile(r.peer), { force: true }); // it moved, perhaps while MOSS was off here
-        continue;
-      }
-      // While no device can say where the bots run, each names itself. Only the one that had this bot keeps it, asleep.
-      if (r.asleep && !mossRecord(r.peer)) continue;
-      next.set(r.session, r);
-    }
-    for (const s of sessions) {
-      if (s.computer !== this.#here || s.listed || ended(s)) continue;
-      if (s.status === 'idle' && now - s.updatedAt > SESSION_ACTIVE_MS) continue;
-      next.set(s.id, residentSession(s));
-    }
+    for (const s of names) if (s.state !== 'ended' && this.#inUse(s)) next.set(s.id, residentOf(s));
     for (const [session, r] of this.#residents) if (!next.has(session)) this.#leave(r.peer);
     for (const r of next.values()) this.#join(r);
     this.#residents = next;
   }
 
+  /** MOSS doesn't say when a session was last used, so this is what telepathy saw itself, also before MOSS's last start. */
+  #inUse(s: SessionName): boolean {
+    if (s.state === 'working') this.#used.set(s.id, Date.now());
+    if (s.kind === 'bot') return true;
+    if (s.kind === 'side-thread') return this.#spoke.has(s.id);
+    const used = this.#used.get(s.id) ?? Date.parse(mossRecord(mossPeerId(s.id))?.usedAt ?? '');
+    return Date.now() - used < SESSION_ACTIVE_MS;
+  }
+
   #join(r: Resident): void {
-    const as = JSON.stringify([r.name, r.title, r.status, r.asleep]);
-    if (this.#known.get(r.peer) === as && fs.existsSync(path.join(peerDir(r.peer), 'hosted.json'))) return;
+    const old = mossRecord(r.peer);
+    const used = this.#used.get(r.session);
+    const keepUse = used !== undefined && used - (Date.parse(old?.usedAt ?? '') || 0) > USED_STEP_MS;
+    const as = JSON.stringify([r.name, r.title, r.status]);
+    if (!keepUse && old && this.#known.get(r.peer) === as && fs.existsSync(path.join(peerDir(r.peer), 'hosted.json'))) return;
     try {
-      // A session keeps the name it first had. A bot goes by its own, also after it was renamed.
-      if (!r.bot) keepSessionName('moss', r.session, r.name);
+      // A session keeps the name its first title gave it. A bot goes by its own, also after it was renamed.
+      if (r.kind !== 'bot' && keepSessionName('moss', r.session, r.name) === untitledMoss(sessionToken(r.session) ?? r.session)) renameSession('moss', r.session, r.name);
       registerSession('moss', process.pid, { sessionId: r.session, source: 'plugin' }, r.peer);
       focusSessionOwner(r.peer, process.pid);
-      if (r.bot) registerStableName('moss', r.peer, r.name);
-      writeJsonAtomic(mossRecordFile(r.peer), { ...(r.title ? { title: r.title } : {}), ...(r.asleep ? { asleep: r.asleep } : {}) });
+      if (r.kind === 'bot') registerStableName('moss', r.peer, r.name);
+      this.#record(r.peer, { title: r.title, ...(used === undefined ? {} : { usedAt: new Date(used).toISOString() }) });
       writeStatus(r.peer, r.status);
       registerListener('moss', process.pid, r.peer);
       writeHosted(r.peer);
@@ -246,13 +242,15 @@ export class MossHost {
     }
   }
 
-  /** The session ended, moved to another device, or MOSS stops: a sender hears that it is offline. */
+  #record(peer: string, change: MossRecord): void {
+    writeJsonAtomic(mossRecordFile(peer), { ...mossRecord(peer), ...change });
+  }
+
+  /** The session ended, was unused for long or no longer has the plugin, or MOSS stops: a sender hears that it is offline. */
   #leave(peer: string): void {
     this.#known.delete(peer);
     clearHosted(peer);
     clearListener(peer);
-    // A plugin that stops keeps the record: a bot that sleeps when it starts again is still this device's.
-    if (!this.#stopped) fs.rmSync(mossRecordFile(peer), { force: true });
     try {
       notePeerExit(peer);
     } catch {
@@ -270,44 +268,51 @@ export class MossHost {
     }
   }
 
-  /** Whether it can be woken now. Asked before each message: MOSS would start a stopped session again for one. */
-  async #awake(r: Resident): Promise<boolean> {
-    if (r.bot) {
-      const bot = await this.#api.bots.get(r.bot);
-      return bot.computer === this.#here && bot.state !== 'asleep' && bot.state !== 'paused';
-    }
-    const s = await this.#api.sessions.get(r.session);
-    return s.computer === this.#here && !ended(s);
-  }
-
   async #handIn(r: Resident, messages: Message[]): Promise<void> {
     for (const msg of messages) {
       if (this.#stopped) return;
       try {
-        if (!(await this.#awake(r))) return await this.sync();
+        // Asked each time: MOSS would start a stopped session again for a message.
+        const now = (await this.#api.sessions.names()).find((s) => s.id === r.session);
+        if (!now || now.state === 'ended') return await this.sync();
         // Withdrawn or past its sender's deadline while this one waited its turn.
         if (!pendingMessages(r.peer).some((m) => m.id === msg.id)) continue;
         // Under one id MOSS takes a message once, however often it is sent, also after a restart.
         await this.#api.conversation.send(r.session, mossTurn(msg), { sender: senderLine(msg), id: msg.id });
       } catch (err) {
-        debugLog('moss', `${msg.id} to ${r.peer} was not taken: ${failure(err)}`);
+        debugLog('moss', `${msg.id} to ${r.peer} was not taken: ${codeOf(err)} ${failure(err)}`);
+        if (REFUSED.has(codeOf(err))) {
+          refuseMessage(r.peer, msg.id, refusal(err));
+          continue;
+        }
         this.#retryAt.set(msg.id, Date.now() + RETRY_MS);
-        return await this.sync();
+        return;
       }
       // MOSS has it in the session's log. This line is what the sender waits for.
       this.#done.add(msg.id);
       this.#retryAt.delete(msg.id);
+      this.#used.set(r.session, Date.now());
       appendTranscript(r.peer, `${messageMarker(msg.id)} handed to MOSS`);
       archiveSettled(r.peer, msg.id);
     }
   }
 
-  /** The peer a session speaks as: its own, or its bot's for a side thread, whose answers belong in the bot's conversation. */
-  async #speaker(session: ContactAsker): Promise<string | undefined> {
-    const find = () =>
-      session.kind === 'side-thread' ? [...this.#residents.values()].find((r) => r.bot !== undefined && r.bot === session.bot) : this.#residents.get(session.id);
-    if (!find()) await this.sync();
-    return find()?.peer;
+  /**
+   * The peer a session speaks as: its own, or its bot's for a routine's run, whose answers belong in the bot's
+   * conversation. MOSS names a bot's conversation without the bot's id, so that is known once the bot itself was heard;
+   * until then the run speaks for itself.
+   */
+  async #speaker(asker: ContactAsker): Promise<string | undefined> {
+    if (asker.kind === 'side-thread' && asker.bot !== undefined) {
+      const bot = [...this.#residents.values()].find((r) => r.kind === 'bot' && mossRecord(r.peer)?.bot === asker.bot);
+      if (bot) return bot.peer;
+    }
+    this.#used.set(asker.id, Date.now());
+    this.#spoke.add(asker.id);
+    if (!this.#residents.has(asker.id)) await this.sync();
+    const r = this.#residents.get(asker.id);
+    if (r?.kind === 'bot' && asker.bot !== undefined && mossRecord(r.peer)?.bot !== asker.bot) this.#record(r.peer, { bot: asker.bot });
+    return r?.peer;
   }
 
   async list(): Promise<Contact[]> {
@@ -331,7 +336,7 @@ export class MossHost {
     try {
       const as = await this.#speaker(args.session);
       if (!as) return { refused: "telepathy doesn't know this session yet; try again in a moment" };
-      const answer = await this.#run(['send', '--as', as, '--to', args.address, '--until', String(until)], { input: args.text, timeoutMs: SEND_MS + 1_500 });
+      const answer = await this.#run(['send', '--as', as, '--to', args.address, '--until', String(until)], { input: args.text, timeoutMs: SEND_MS + 5_000 });
       return typeof answer.status === 'string' ? { said: answer.status } : { refused: typeof answer.error === 'string' ? answer.error : 'telepathy gave no reason' };
     } catch (err) {
       return { refused: failure(err) };

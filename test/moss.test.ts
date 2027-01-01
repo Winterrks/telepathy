@@ -7,9 +7,11 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { sendMessage } from '../src/core/deliver.ts';
 import { inboxDir } from '../src/core/paths.ts';
-import { listPeers, readPeer } from '../src/core/peers.ts';
+import { listPeers, readPeer, registerPresence } from '../src/core/peers.ts';
+import { mossEngineFile, runsInMoss } from '../src/core/moss.ts';
+import { clearProcessListCache } from '../src/core/proc.ts';
 import { clearHosted, registerHostedPeer, startInboxPump } from '../src/headless/peer.ts';
-import type { BotView, MossApi, OutsideRun, SessionView } from '../src/moss/api.ts';
+import type { MossApi, OutsideRun, SessionName, SessionNews } from '../src/moss/api.ts';
 import { MossHost } from '../src/moss/host.ts';
 import { makeSandbox, ROOT, type Sandbox } from './helpers.ts';
 
@@ -22,45 +24,41 @@ interface Sent {
   id?: string;
 }
 
-/** MOSS as its plugin API shows it: some bots and sessions, and a log of what was handed in, once per id. */
+/** MOSS as its plugin API shows it: its sessions by name, and a log of what was handed in, once per id. */
 class FakeMoss {
-  bots: BotView[] = [];
-  sessions: SessionView[] = [];
+  sessions: SessionName[] = [];
   sent: Sent[] = [];
   asked = 0;
-  refuse = 0;
+  /** What `conversation.send` fails with, in order. */
+  fails: { code?: string; message: string }[] = [];
   run?: (args: readonly string[]) => Promise<OutsideRun>;
-  #listeners = new Set<() => void>();
+  #listeners = new Set<(news: SessionNews) => void>();
   readonly env: NodeJS.ProcessEnv;
   constructor(env: NodeJS.ProcessEnv) {
     this.env = env;
   }
 
-  changed(): void {
-    for (const fn of this.#listeners) fn();
+  /** One session changes, and MOSS says so when it began or ended. */
+  set(id: string, to: Partial<SessionName>, event?: SessionNews['event']): void {
+    this.sessions = this.sessions.map((s) => (s.id === id ? { ...s, ...to } : s));
+    const session = this.sessions.find((s) => s.id === id)!;
+    if (event) for (const fn of this.#listeners) fn({ event, session });
   }
 
   api(): MossApi {
-    const watch = (fn: () => void) => {
-      this.#listeners.add(fn);
-      return () => void this.#listeners.delete(fn);
-    };
-    const one = <T extends { id: string }>(list: T[], id: string) => {
-      const found = list.find((x) => x.id === id);
-      if (!found) throw new Error(`no ${id}`);
-      return { ...found };
-    };
     return {
-      plugin: { computer: 'Studio' },
-      bots: { list: async () => this.bots.map((b) => ({ ...b })), get: async (id) => one(this.bots, id), watch: (fn) => watch(() => fn(this.bots[0])) },
-      sessions: { list: async () => this.sessions.map((s) => ({ ...s })), get: async (id) => one(this.sessions, id), watch: (fn) => watch(() => fn(this.sessions[0])) },
+      sessions: {
+        names: async () => this.sessions.map((s) => ({ ...s })),
+        watchNames: (fn) => {
+          this.#listeners.add(fn);
+          return () => void this.#listeners.delete(fn);
+        },
+      },
       conversation: {
         send: async (to, text, about) => {
           this.asked++;
-          if (this.refuse > 0) {
-            this.refuse--;
-            throw new Error('not yet');
-          }
+          const fail = this.fails.shift();
+          if (fail) throw Object.assign(new Error(fail.message), { code: fail.code });
           if (!this.sent.some((s) => s.id === about?.id)) this.sent.push({ to, text, ...about });
         },
       },
@@ -83,17 +81,8 @@ class FakeMoss {
   }
 }
 
-const bot = (over: Partial<BotView> = {}): BotView => ({ id: 'mochi', name: 'Mochi', state: 'idle', computer: 'Studio', mainSession: 'b_mochi', ...over });
-const session = (over: Partial<SessionView> = {}): SessionView => ({
-  id: 'c_work0001',
-  kind: 'coding',
-  computer: 'Studio',
-  title: 'Fix the login page',
-  status: 'idle',
-  updatedAt: Date.now(),
-  repository: 'someone/webshop',
-  ...over,
-});
+const bot = (over: Partial<SessionName> = {}): SessionName => ({ id: 'b_mochi', kind: 'bot', name: 'Mochi', state: 'idle', ...over });
+const session = (over: Partial<SessionName> = {}): SessionName => ({ id: 'c_work0001', kind: 'coding', name: 'Fix the login page', state: 'working', ...over });
 
 describe('the MOSS plugin', () => {
   let sb: Sandbox;
@@ -119,7 +108,7 @@ describe('the MOSS plugin', () => {
     sb.cleanup();
   });
 
-  const moss = (over: Partial<Pick<FakeMoss, 'bots' | 'sessions'>> = {}) => Object.assign(new FakeMoss(sb.env), { bots: [bot()], sessions: [session()] }, over);
+  const moss = (sessions = [bot(), session()]) => Object.assign(new FakeMoss(sb.env), { sessions });
   const started = async (fake: FakeMoss) => {
     const host = new MossHost(fake.api());
     hosts.push(host);
@@ -135,35 +124,40 @@ describe('the MOSS plugin', () => {
   };
   const mossPeers = () => listPeers().filter((p) => p.agent === 'moss').map((p) => [p.id, p.address]);
 
-  test('a bot carries its name and a session one of its own; what lives on another device, ended or was long unused is left out', async () => {
-    const fake = moss({
-      bots: [bot(), bot({ id: 'far', name: 'Far', mainSession: 'b_far', computer: 'Laptop' })],
-      sessions: [
-        session(),
-        session({ id: 'c_far', computer: 'Laptop' }),
-        session({ id: 'c_over', status: 'stopped' }),
-        session({ id: 'c_put_away', archived: true }),
-        session({ id: 'c_old', updatedAt: Date.now() - 13 * 3_600_000 }),
-      ],
-    });
+  test('a bot carries its name and a session one of its own; what ended, was long unused or is a routine run is left out', async () => {
+    const fake = moss([bot(), session(), session({ id: 'c_over', state: 'ended' }), session({ id: 'c_old', state: 'idle' }), session({ id: 't_run', kind: 'side-thread' })]);
     await started(fake);
     const [mochi, work, ...more] = mossPeers();
     assert.deepEqual(more, []);
     assert.deepEqual(mochi, ['moss-b_mochi', 'moss:mochi']);
     assert.equal(work[0], 'moss-c_work0001');
-    assert.match(work[1], /^moss:webshop-m[0-9a-f]{2}$/);
+    assert.match(work[1], /^moss:fix-the-login-page-m[0-9a-f]{2}$/);
   });
 
-  test('names stay after MOSS restarts and when a title changes; a renamed bot goes by its new name', async () => {
+  test('names stay after MOSS restarts, when a title changes and while a session rests; a renamed bot goes by its new name', async () => {
     const fake = moss();
     const first = await started(fake);
     const before = mossPeers();
     first.stop();
     assert.deepEqual(mossPeers(), []);
-    fake.bots = [bot({ name: 'Mochi Two' })];
-    fake.sessions = [session({ title: 'Something else', repository: 'someone/other' })];
+    fake.sessions = [bot({ name: 'Mochi Two' }), session({ name: 'Something else', state: 'idle' })];
     await started(fake);
     assert.deepEqual(mossPeers(), [['moss-b_mochi', 'moss:mochi-two'], before[1]]);
+  });
+
+  test('a session that begins is listed at once, and its first title names it; what it was called before still reaches it', async () => {
+    const fake = moss([bot()]);
+    await started(fake);
+    fake.sessions.push(session({ name: undefined, state: 'idle' }));
+    fake.set('c_work0001', {}, 'began');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const untitled = mossPeers()[1][1];
+    assert.match(untitled, /^moss:session-m[0-9a-f]{2}$/);
+    fake.set('c_work0001', { name: 'Fix the login page' }, 'began');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.match(mossPeers()[1][1], /^moss:fix-the-login-page-m[0-9a-f]{2}$/);
+    const result = await sendMessage(other('api').self, untitled, 'hello');
+    assert.equal(result.ok, true, JSON.stringify(result));
   });
 
   test('another agent writes first: the bot gets it once, from that agent, with the address to answer', async () => {
@@ -196,7 +190,7 @@ describe('the MOSS plugin', () => {
 
   test('a message MOSS does not take at once is tried again under the same id', async () => {
     const fake = moss();
-    fake.refuse = 1;
+    fake.fails = [{ code: 'not_yet', message: 'still starting' }];
     await started(fake);
     const result = await sendMessage(other('api').self, 'moss:mochi', 'hello');
     assert.equal(result.ok, true, JSON.stringify(result));
@@ -204,39 +198,75 @@ describe('the MOSS plugin', () => {
     assert.equal(fake.sent.length, 1);
   });
 
-  test('a session that ended is offline to the sender, and a paused bot can not be woken', async () => {
+  test('a session that ended is offline to the sender', async () => {
     const fake = moss();
     await started(fake);
-    const { self } = other('api');
-    fake.bots = [bot({ state: 'paused' })];
-    fake.sessions = [session({ status: 'stopped' })];
-    fake.changed();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const gone = await sendMessage(self, 'moss-c_work0001', 'hello');
+    fake.set('c_work0001', { state: 'ended' }, 'ended');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const gone = await sendMessage(other('api').self, 'moss-c_work0001', 'hello');
     assert.ok(!gone.ok && /offline \(session not running\)/.test(gone.error), JSON.stringify(gone));
-    const paused = await sendMessage(self, 'moss:mochi', 'hello');
-    assert.ok(!paused.ok && /can't be woken: its bot is paused in MOSS/.test(paused.error), JSON.stringify(paused));
     assert.equal(fake.asked, 0);
-    for (const id of ['moss-c_work0001', 'moss-b_mochi']) assert.deepEqual(fs.existsSync(inboxDir(id)) ? fs.readdirSync(inboxDir(id)) : [], []);
   });
 
   test('a session that ends just before a message reaches it is not started again for it', async () => {
     const fake = moss();
     await started(fake);
-    fake.sessions = [session({ status: 'stopped' })]; // nobody told the plugin yet
+    fake.set('c_work0001', { state: 'ended' }); // nobody told the plugin yet
     const result = await sendMessage(other('api').self, 'moss-c_work0001', 'hello');
     assert.ok(!result.ok && /offline/.test(result.error), JSON.stringify(result));
     assert.equal(fake.asked, 0);
   });
 
-  test('a bot no device can place now stays with the device that had it, asleep', async () => {
-    const paused = moss({ bots: [bot({ state: 'paused' })], sessions: [] });
-    const stranger = await started(paused);
-    assert.deepEqual(mossPeers(), []);
-    stranger.stop();
-    (await started(moss({ sessions: [] }))).stop();
-    await started(paused);
-    assert.deepEqual(mossPeers(), [['moss-b_mochi', 'moss:mochi']]);
+  test('what MOSS refuses is said to the sender at once, in its words: a paused bot, a session with telepathy turned off', async () => {
+    const fake = moss();
+    await started(fake);
+    const { self } = other('api');
+    fake.fails = [
+      { code: 'bot_asleep', message: "can't reach the environment running mochi's conversation" },
+      { code: 'refused', message: 'c_work0001 has telepathy turned off, so nothing was sent' },
+    ];
+    const from = Date.now();
+    const paused = await sendMessage(self, 'moss:mochi', 'hello');
+    assert.ok(!paused.ok && /moss:mochi .*can't take it: its bot is paused or asleep/.test(paused.error), JSON.stringify(paused));
+    const off = await sendMessage(self, 'moss-c_work0001', 'hello');
+    assert.ok(!off.ok && /can't take it: c_work0001 has telepathy turned off, so nothing was sent\. Nothing was left in its inbox\.$/.test(off.error), JSON.stringify(off));
+    assert.ok(Date.now() - from < 5000);
+    assert.deepEqual([fake.asked, fake.sent.length], [2, 0]);
+    for (const id of ['moss-c_work0001', 'moss-b_mochi']) assert.deepEqual(fs.readdirSync(inboxDir(id)), []);
+  });
+
+  test('a session MOSS runs on another agent is listed once, by its name in MOSS; an agent started in a terminal there is its own', async () => {
+    // `ps` as it would be with MOSS at pid `engine`: its Claude Code session, its OpenCode one, and a Claude in its terminal.
+    const engine = process.pid;
+    const rows = [
+      [engine, 1, 'moss', 'moss'],
+      [900001, engine, 'node', 'node /opt/bin/claude-agent-acp'],
+      [900002, 900001, 'claude', 'claude --output-format stream-json'],
+      [900003, engine, 'opencode', 'opencode acp'],
+      [900004, engine, '/bin/zsh', '-zsh'],
+      [900005, 900004, 'claude', 'claude'],
+      [900006, 900002, '/bin/zsh', '/bin/zsh -c codex exec hi'],
+      [900007, 900006, 'codex', 'codex exec hi'],
+    ];
+    const start = 'Thu Jan  1 10:00:00 2027';
+    const ps = path.join(sb.home, '..', 'ps');
+    fs.writeFileSync(ps, `#!${process.execPath}\nconst rows = ${JSON.stringify(rows)};\nfor (const [pid, ppid, comm, args] of rows) console.log(process.argv.join(' ').includes('comm=') ? \`\${pid} \${ppid} ${start} \${comm}\` : \`\${pid} \${args}\`);\n`, { mode: 0o755 });
+    const before = process.env.TELEPATHY_PS_BIN;
+    process.env.TELEPATHY_PS_BIN = ps;
+    clearProcessListCache();
+    try {
+      fs.mkdirSync(sb.home, { recursive: true });
+      assert.equal(runsInMoss('claude', 900002), false, 'no MOSS with telepathy runs');
+      fs.writeFileSync(mossEngineFile(), JSON.stringify({ pid: engine, start: start.replace(/\s+/g, ' ') }));
+      assert.deepEqual(
+        [runsInMoss('claude', 900002), runsInMoss('opencode', 900003), runsInMoss('claude', 900005), runsInMoss('codex', 900007)],
+        [true, true, false, false],
+      );
+    } finally {
+      if (before === undefined) delete process.env.TELEPATHY_PS_BIN;
+      else process.env.TELEPATHY_PS_BIN = before;
+      clearProcessListCache();
+    }
   });
 
   test('a session finds the other agents and writes to one, which can answer it', async () => {
@@ -252,7 +282,7 @@ describe('the MOSS plugin', () => {
     assert.match(codex.got[0], /Please look at the login page/);
     assert.match(codex.got[0], /to: "moss:mochi"/);
     // A routine's run speaks as its bot: an answer belongs in the bot's own conversation.
-    const thread = await host.send({ session: { id: 's_run', kind: 'side-thread', bot: 'mochi' }, address: 'grok:api', text: 'And the footer' });
+    const thread = await host.send({ session: { id: 't_run', kind: 'side-thread', bot: 'mochi' }, address: 'grok:api', text: 'And the footer' });
     assert.ok('said' in thread, JSON.stringify(thread));
     assert.match(codex.got[1], /to: "moss:mochi"/);
   });
@@ -268,6 +298,19 @@ describe('the MOSS plugin', () => {
     assert.match((JSON.parse(ran.stdout) as { error: string }).error, /^Message failed: grok:deaf/);
     assert.ok(Date.now() - from < 6500, `${Date.now() - from} ms`);
     assert.deepEqual(fs.readdirSync(inboxDir(deaf.peerId)), []);
+  });
+
+  test('a session whose telepathy is older than MOSS support is not written to: it could not read the message', async () => {
+    const fake = moss();
+    const host = await started(fake);
+    const old = other('old');
+    registerPresence('grok', process.pid, { cwd: '/tmp/elsewhere' }, old.self.id);
+    const file = path.join(sb.home, 'peers', old.self.id, 'presence.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), version: '0.17.2' }));
+    assert.match((await host.list())[0].about!, /^can't be written to until its telepathy is 0\.18\.0/);
+    const answer = await host.send({ session: { id: 'b_mochi', kind: 'bot', bot: 'mochi' }, address: 'grok:old', text: 'hello' });
+    assert.ok('refused' in answer && /runs telepathy 0\.17\.2, which doesn't know MOSS/.test(answer.refused), JSON.stringify(answer));
+    assert.deepEqual(old.got, []);
   });
 
   test('a message that reaches nobody is refused with why, also when the telepathy command is missing or too old', async () => {

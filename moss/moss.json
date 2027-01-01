@@ -3,7 +3,7 @@
   "id": "telepathy",
   "name": "Telepathy",
   "description": "Your bots and sessions and your other coding agents (Claude Code, Codex, OpenCode and more) write to each other, on this device and across your devices.",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "license": "MIT",
   "icon": "assets/logo.svg",
   "engines": {
@@ -12,8 +12,7 @@
   "place": "home",
   "capabilities": [
     "conversation.post",
-    "bots.read",
-    "sessions.read"
+    "sessions.names"
   ],
   "host": {
     "entry": "dist/host.mjs",

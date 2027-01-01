@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { Agent } from './core/agents.ts';
+import { runsInMoss } from './core/moss.ts';
 import { debugLog } from './core/debug.ts';
 import { trackTouchedFiles } from './core/edits.ts';
 import { guideText } from './core/guide.ts';
@@ -255,9 +256,10 @@ const out = (r: ToolResult) => (r.isError ? `Error: ${r.text}` : r.text);
 const TelepathyPlugin = async ({ client, directory }: PluginInput) => {
   // A session telepathy started without itself, such as a permission reviewer (src/agent/reviewer.ts).
   if (process.env.TELEPATHY_DISABLED === '1') return {};
-  keepWebRunning();
   const agent: Agent = /kilo/i.test(path.basename(process.execPath)) ? 'kilo' : 'opencode';
   const pid = process.pid;
+  if (runsInMoss(agent, pid)) return {}; // a session of MOSS's goes by its name there (src/core/moss.ts)
+  keepWebRunning();
   let id = peerId(agent, pid);
   registerPresence(agent, pid, { cwd: directory });
   registerListener(agent, pid, id);
@@ -623,7 +625,7 @@ function readSkill(): { id: string; name: string; description?: string; path: st
 const jsonSchema = (args: z.ZodRawShape) => z.toJSONSchema(z.object(args));
 
 async function setupV2(ctx: V2Context): Promise<() => Promise<void>> {
-  if (process.env.TELEPATHY_DISABLED === '1') return async () => {};
+  if (process.env.TELEPATHY_DISABLED === '1' || runsInMoss('opencode', process.pid)) return async () => {};
   const releaseWeb = keepWebRunning();
   const agent: Agent = 'opencode';
   const pid = process.pid;

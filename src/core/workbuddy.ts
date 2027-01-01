@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { debugLog } from './debug.ts';
 import { claimInbox, type Message } from './messages.ts';
-import { mossRecord } from './moss.ts';
 import { ensureDir, inboxDir, peerDir, readJson, stateDir, writeJsonAtomic } from './paths.ts';
 import { clearListener, listenerPid, type Peer, registerListener, sessionToken } from './peers.ts';
 import { isStillSameProcess, procStart } from './proc.ts';
@@ -194,7 +193,6 @@ export function waitForMessage({ id, sessionId, agentPid, configDir, transcript,
  * it over), or its hook is waiting. Said at once, rather than after the confirm window.
  */
 export function cannotWake(peer: Peer): string | undefined {
-  if (peer.agent === 'moss') return mossRecord(peer.id)?.asleep;
   if (peer.agent !== 'workbuddy' || peer.hasListener || fs.existsSync(path.join(peerDir(peer.id), 'hosted.json'))) return undefined;
   if (readJson<{ status?: string }>(path.join(peerDir(peer.id), 'status.json'))?.status !== 'idle') return undefined;
   const why = waiterOn(peer.sessionId) ? readJson<{ why?: NotWaiting }>(notWaitingFile(peer.id))?.why : 'off';

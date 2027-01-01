@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { withdrawFromCodexQueue } from './core/codex-queue.ts';
 import { beginToolCall, endToolCall } from './core/confirm.ts';
 import { debugLog } from './core/debug.ts';
+import { runsInMoss } from './core/moss.ts';
 import { unseenSetupNotes } from './core/setup.ts';
 import { guideText } from './core/guide.ts';
 import { recordClaudeSocket, startClaudeSocketWatcher } from './core/claude-socket.ts';
@@ -62,6 +63,7 @@ if (process.env.TELEPATHY_DISABLED === '1') return;
 const argv = process.argv.slice(2);
 const flag = (name: string) => argvFlag(argv, name);
 const { agent, pid: agentPid } = findAgent(parseAgent(flag('--agent')));
+if (runsInMoss(agent, agentPid)) return; // a session of MOSS's goes by its name there (src/core/moss.ts)
 
 /** Codex's daemon and WorkBuddy run many sessions in one process, so the process says nothing about which one this is. */
 const hostsManySessions = agent === 'codex' || agent === 'workbuddy';
