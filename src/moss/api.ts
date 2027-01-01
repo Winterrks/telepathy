@@ -9,6 +9,10 @@ export interface SessionName {
   /** Its title, or its bot's name for a bot's conversation. */
   name?: string;
   state: 'working' | 'idle' | 'ended';
+  /** When it last began or finished work, in milliseconds since 1970. A MOSS before this field leaves it out. */
+  usedAt?: number;
+  /** The bot's id, on its conversation and its side threads. A MOSS before this field leaves it out. */
+  bot?: string;
 }
 
 export interface SessionNews {

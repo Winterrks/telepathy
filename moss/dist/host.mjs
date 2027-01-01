@@ -1149,6 +1149,7 @@ function residentOf(s) {
     session: s.id,
     peer: mossPeerId(s.id),
     kind: s.kind,
+    bot: s.bot,
     name: bot ? slug || slugify(s.id) : slug ? `${slug}-${nameSuffix("moss", key)}` : untitledMoss(key),
     title: bot ? void 0 : s.name,
     status: s.state === "working" ? "busy" : "idle"
@@ -1271,12 +1272,12 @@ var MossHost = class {
     for (const r of next.values()) this.#join(r);
     this.#residents = next;
   }
-  /** MOSS doesn't say when a session was last used, so this is what telepathy saw itself, also before MOSS's last start. */
+  /** By when MOSS says it was last used, where it does, or telepathy saw it used itself, also before MOSS's last start. */
   #inUse(s) {
     if (s.state === "working") this.#used.set(s.id, Date.now());
     if (s.kind === "bot") return true;
     if (s.kind === "side-thread") return this.#spoke.has(s.id);
-    const used = this.#used.get(s.id) ?? Date.parse(mossRecord(mossPeerId(s.id))?.usedAt ?? "");
+    const used = Math.max(s.usedAt ?? 0, this.#used.get(s.id) ?? (Date.parse(mossRecord(mossPeerId(s.id))?.usedAt ?? "") || 0));
     return Date.now() - used < SESSION_ACTIVE_MS;
   }
   #join(r) {
@@ -1348,12 +1349,12 @@ var MossHost = class {
   }
   /**
    * The peer a session speaks as: its own, or its bot's for a routine's run, whose answers belong in the bot's
-   * conversation. MOSS names a bot's conversation without the bot's id, so that is known once the bot itself was heard;
-   * until then the run speaks for itself.
+   * conversation. A MOSS that names a bot's conversation without the bot's id leaves that to be learned when the bot
+   * itself is heard; until then the run speaks for itself.
    */
   async #speaker(asker) {
     if (asker.kind === "side-thread" && asker.bot !== void 0) {
-      const bot = [...this.#residents.values()].find((r2) => r2.kind === "bot" && mossRecord(r2.peer)?.bot === asker.bot);
+      const bot = [...this.#residents.values()].find((r2) => r2.kind === "bot" && (r2.bot ?? mossRecord(r2.peer)?.bot) === asker.bot);
       if (bot) return bot.peer;
     }
     this.#used.set(asker.id, Date.now());

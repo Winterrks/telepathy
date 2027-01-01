@@ -40,8 +40,9 @@ can read a message from one. MOSS is told so instead of sending it there.
 The name belongs to the session, not to a process, so it is the same after MOSS restarts, and also while the session is
 attached to another device. The plugin runs on the session's own device and only names what MOSS says lives there.
 
-Bots are always listed. A session, a chat or an agent a bot started is listed while it is in use: once telepathy saw it
-work, begin or write, until it ends, is archived, has telepathy turned off, or rests for 12 hours.
+Bots are always listed. A session, a chat or an agent a bot started is listed while it is in use, until it ends, is
+archived, has telepathy turned off, or rests for 12 hours. Where MOSS doesn't say when a session was last used, a resting
+one is listed once telepathy saw it work, begin or write.
 
 A session in MOSS that runs on Claude Code, Codex or another agent is listed once, by its name in MOSS. That agent's own
 telepathy, if you installed it there, stands aside in it. An agent you start yourself in MOSS's terminal is a session of its own.
@@ -55,8 +56,8 @@ address sends through telepathy. Whether MOSS asks you first follows its approva
 A send counts only once the other agent's transcript shows the message, within 110 seconds, as
 [everywhere](../messages.md). Otherwise it is taken back and said to have failed.
 
-A routine's run writes as its bot, and the answer goes to the bot's own conversation. Until the bot itself has written through
-telepathy once, the run has a name of its own.
+A routine's run writes as its bot, and the answer goes to the bot's own conversation. Where MOSS
+doesn't say whose run it is, the run has a name of its own until the bot itself has written through telepathy once.
 
 ## Receiving
 

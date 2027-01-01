@@ -134,6 +134,24 @@ describe('the MOSS plugin', () => {
     assert.match(work[1], /^moss:fix-the-login-page-m[0-9a-f]{2}$/);
   });
 
+  test('where MOSS says when a session was last used, a resting one is listed by that from the start', async () => {
+    const hours = (n: number) => Date.now() - n * 3_600_000;
+    await started(moss([session({ id: 'c_lately', name: 'Lately', state: 'idle', usedAt: hours(1) }), session({ id: 'c_long', name: 'Long ago', state: 'idle', usedAt: hours(13) }), session({ id: 'c_unsaid', name: 'Unsaid', state: 'idle' })]));
+    assert.deepEqual(mossPeers().map(([id]) => id), ['moss-c_lately']);
+  });
+
+  test("a routine's run speaks as its bot from the first time where MOSS says whose it is, and until its bot was heard as itself where it doesn't", async () => {
+    const agent = other('api');
+    const run = { id: 't_run', kind: 'side-thread' as const, bot: 'mochi' };
+    for (const [named, reply] of [['mochi', /to: "moss:mochi"/], [undefined, /to: "moss:morning-news-m[0-9a-f]{2}"/]] as const) {
+      const host = await started(moss([bot({ bot: named }), session({ id: 't_run', kind: 'side-thread', name: 'Morning news', bot: named })]));
+      const answer = await host.send({ session: run, address: 'grok:api', text: `Hello from ${named ?? 'a run'}` });
+      assert.ok('said' in answer, JSON.stringify(answer));
+      assert.match(agent.got.at(-1)!, reply);
+      host.stop();
+    }
+  });
+
   test('names stay after MOSS restarts, when a title changes and while a session rests; a renamed bot goes by its new name', async () => {
     const fake = moss();
     const first = await started(fake);
